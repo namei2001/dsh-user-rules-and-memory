@@ -6,6 +6,46 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project does not yet follow Semantic Versioning strictly; `3.0.0` marks the
 purified-capture + semantic-judge + review-gate architecture change.
 
+## [3.0.1] — 2026-12-03
+
+Fixes found during real-machine closed-loop testing of 3.0.0.
+
+### Added
+- **Skip diagnostics** (`state.trace`): every early exit of the Stage 2 chain now
+  records why it stopped — `judge-disabled`, `no-user-text`,
+  `user-text-fallback`, `no-trigger`, `trivial-turn`, `no-cwd`, `judge-busy`,
+  `stage2-threw`. Without this, "no candidate appeared" was indistinguishable
+  between disabled, never-triggered and model-failed. Kept in a bucket separate
+  from `judgeLog` so routine skips cannot cycle real judgements out of their
+  40-entry window, and de-duplicated per reason within 60s.
+- `searchPlaceholder`, `statusFilter`, `filters.*`, `noMatch`, `clearSearch`
+  strings in both locales.
+
+### Changed
+- The settings page gained a **search box and a status filter**
+  (生效中/已失效/全部) over rules and memories; the tab captions count the rows
+  the filter would actually render, and the empty state distinguishes "nothing
+  stored yet" from "nothing matches".
+- `publicState()` exposes `trace` alongside `judgeLog`.
+
+### Fixed
+- **The in-chat review card froze on its first candidate**: `local || shared`
+  let a snapshot cached by the card's own write outlive every later poll, so new
+  candidates never surfaced. It is now `shared || local`.
+- **The card did not refresh on mount**: the shared 10s poll only started when
+  no timer existed, so a card mounted by a new turn showed the previous turn's
+  snapshot. Subscribing now refreshes immediately.
+- **The judge was told every existing entry was a memory**: the prompt builder
+  read a `__layer` field nothing ever set, so rules were presented as memories
+  and the judge was biased against superseding one. Entries are now labelled with
+  their real layer.
+- **The pre-step capture could file a reminder as the user's words**: the
+  listener inspected only `messages[0]`. It now takes the last message that
+  passes the Stage 0 gate.
+- **Recall lost its layer**: the tool guessed from id membership and the HTTP
+  action dropped the field entirely, so the UI could not tell a rule from a
+  memory. Both paths now label every entry.
+
 ## [3.0.0] — 2026-12-03
 
 ### Added

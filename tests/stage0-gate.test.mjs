@@ -16,6 +16,7 @@ import {
   isOnlyRedacted,
   looksMachineGenerated,
   messageText,
+  pickUserMessage,
   scrubSecrets,
 } from '../src/gate.js'
 
@@ -65,6 +66,33 @@ test('rejects system-prompt forms such as instructions/catalog/snapshot', () => 
 test('rejects seeded baseline messages', () => {
   const r = admitMessage({ session: {}, message: userMsg('hello', { baseline: true }) })
   assert.equal(r.ok, false)
+})
+
+test('pickUserMessage takes the human line even when it is not first', () => {
+  // A step's message list can open with an injected reminder; taking index 0
+  // made the reminder look like the user's words.
+  const reminder = {
+    role: 'user',
+    content: [{ type: 'text', text: '用户刚才的要求可能需要长期保存：「…」。请先询问用户。' }],
+    source: { kind: 'dsh-user-standards' },
+  }
+  const human = userMsg('以后所有代码注释都用中文')
+  const picked = pickUserMessage({ session: {}, messages: [reminder, human] })
+  assert.equal(picked, human)
+  assert.equal(messageText(picked), '以后所有代码注释都用中文')
+})
+
+test('pickUserMessage returns null when nothing is admissible', () => {
+  const picked = pickUserMessage({
+    session: { header: { origin: 'subagent' } },
+    messages: [userMsg('结论如下'), userMsg('已完成')],
+  })
+  assert.equal(picked, null)
+})
+
+test('pickUserMessage tolerates a missing message list', () => {
+  assert.equal(pickUserMessage({}), null)
+  assert.equal(pickUserMessage({ messages: undefined }), null)
 })
 
 test('rejects machine-generated text that survives the source filter', () => {

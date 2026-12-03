@@ -109,6 +109,26 @@ export function messageText(message) {
 }
 
 /**
+ * Pick the human's message out of a step's message list.
+ *
+ * A step's messages do not necessarily start with the human's line: injected
+ * reminders, queued follow-ups and tool results can appear before it. Taking
+ * index 0 filed a reminder as "what the user asked" — the last admissible
+ * message is the one the user actually just typed.
+ *
+ * @param {{session?: object, messages?: unknown[]}} input
+ * @returns {unknown|null}
+ */
+export function pickUserMessage({ session, messages } = {}) {
+  const list = Array.isArray(messages) ? messages : []
+  let picked = null
+  for (const message of list) {
+    if (admitMessage({ session, message }).ok) picked = message
+  }
+  return picked
+}
+
+/**
  * Stage 1: which trigger (if any) makes this turn worth judging?
  * @returns {null | 'explicit-rule' | 'explicit-remember' | 'correction' | 'decision_closure'}
  */

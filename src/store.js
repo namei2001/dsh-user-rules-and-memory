@@ -324,6 +324,9 @@ export class StandardsStore {
       candidates: s.candidates,
       config: s.config,
       judgeLog: s.judgeLog,
+      // Why the chain stopped for recent turns. Kept apart from judgeLog so a
+      // routine skip cannot push a real judgement out of its bounded window.
+      trace: s.trace || [],
       stats: {
         totalRules: rules.length,
         userRules: rules.filter((r) => normalizeScope(r.scope) === 'user').length,
@@ -685,6 +688,27 @@ export class StandardsStore {
     return this.mutate((s) => {
       s.judgeLog.push(entry)
       if (s.judgeLog.length > LIMITS.judgeLog) s.judgeLog = s.judgeLog.slice(-LIMITS.judgeLog)
+    }, { touchRules: false })
+  }
+
+  /**
+   * Record why the judgement chain stopped for a turn.
+   *
+   * Diagnostic only, and deliberately de-duplicated: most turns end in a routine
+   * skip (no trigger, trivial turn) and a per-turn entry would cycle the real
+   * judgements out of the bounded log within a few minutes of normal use. A
+   * repeat of the same reason within traceQuietMs is dropped, and this never
+   * touches judgeLog.
+   */
+  async logTrace(entry) {
+    return this.mutate((s) => {
+      if (!Array.isArray(s.trace)) s.trace = []
+      const last = [...s.trace].reverse().find((t) => t && t.reason === entry.reason)
+      const now = Date.parse(entry.at) || Date.now()
+      const previous = last ? Date.parse(last.at) : NaN
+      if (Number.isFinite(previous) && now - previous < LIMITS.traceQuietMs) return
+      s.trace.push(entry)
+      if (s.trace.length > LIMITS.trace) s.trace = s.trace.slice(-LIMITS.trace)
     }, { touchRules: false })
   }
 

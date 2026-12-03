@@ -1,6 +1,6 @@
-# DSH 用户习惯与规则 · User Standards
+﻿# DSH 用户习惯与规则 · User Standards
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.0-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.1-green.svg)](CHANGELOG.md)
 
 > [English](README.md) &nbsp;·&nbsp; 中文
 
@@ -199,4 +199,4 @@ $env:ELECTRON_RUN_AS_NODE='1'
 
 ## 变更记录与许可证
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.0**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.1**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。

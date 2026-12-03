@@ -359,6 +359,31 @@ test('candidate backlog is capped and the oldest pending rows expire', async () 
   await rm(home, { recursive: true, force: true })
 })
 
+test('skip diagnostics stay out of the judgement log and are de-duplicated', async () => {
+  const home = await tmpHome()
+  const store = new StandardsStore(home)
+  await store.ensure()
+
+  // A real judgement and a routine skip must not share one bounded buffer:
+  // ordinary turns produce a skip each, which would cycle real judgements out
+  // of the 40-entry log within minutes.
+  await store.logJudgement({ at: new Date().toISOString(), ok: true, worthy: true })
+  const now = Date.now()
+  // 30s apart: inside the quiet window, so the second one is dropped.
+  await store.logTrace({ at: new Date(now - 120_000).toISOString(), reason: 'no-trigger' })
+  await store.logTrace({ at: new Date(now - 90_000).toISOString(), reason: 'no-trigger' })
+  await store.logTrace({ at: new Date(now).toISOString(), reason: 'trivial-turn' })
+
+  const state = await store.ensure()
+  assert.equal(state.judgeLog.length, 1, 'skips must not enter the judgement log')
+  assert.equal(state.trace.length, 2, 'a repeated reason inside the quiet window is dropped')
+  assert.deepEqual(state.trace.map((t) => t.reason), ['no-trigger', 'trivial-turn'])
+
+  const view = await store.publicState()
+  assert.ok(Array.isArray(view.trace), 'the bridge must expose the skip trace')
+  await rm(home, { recursive: true, force: true })
+})
+
 test('config patch clamps out-of-range values and ignores unknown keys', async () => {
   const home = await tmpHome()
   const store = new StandardsStore(home)
@@ -411,6 +436,7 @@ test('migration upgrades a v2 state file in place', async () => {
   assert.ok(state.projectPaths.some((p) => samePath(p, 'C:/p')), 'project path backfilled from rules')
   assert.ok(!('observations' in state), 'v2 observation buckets are dropped, not carried forward')
   assert.ok(!('nudges' in state), 'v2 reminder state is dropped, not carried forward')
+  assert.ok(Array.isArray(state.trace), 'skip diagnostics get their own empty bucket')
 
   // boot() performs the projection that v2 deferred until the next rule write.
   await store.boot()

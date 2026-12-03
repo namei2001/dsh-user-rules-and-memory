@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @local/dsh-user-standards — Host half (v3).
  *
  * Two durable layers, following the mature mainstream design:
@@ -40,11 +40,11 @@ import {
   findProjectRootSync,
   samePath,
 } from './src/store.js'
-import { admitMessage, gateTurn, isOnlyRedacted, messageText, scrubSecrets } from './src/gate.js'
+import { admitMessage, gateTurn, isOnlyRedacted, messageText, pickUserMessage, scrubSecrets } from './src/gate.js'
 import { rank } from './src/recall.js'
 import { judgeTurn, resolveJudgeTarget, scheduleJudge, summarizeTurn } from './src/judge.js'
 
-export const VERSION = '3.0.0'
+export const VERSION = '3.0.1'
 
 // REQUIRED: every service this plugin touches must be declared, or activation
 // fails with `cannot get property "<service>" without inject`.
@@ -244,10 +244,14 @@ export function apply(ctx) {
       const agent = payload?.agent
       const session = agent?.session
       noteActiveSession(agent)
-      const admission = admitMessage({ session, message: payload?.messages?.[0] })
-      if (admission.ok) {
+      // A step's messages are not guaranteed to start with the human's line:
+      // injected reminders, tool results and queued notes can precede it. Take
+      // the LAST message that survives the Stage 0 gate instead of messages[0],
+      // otherwise a reminder could be filed as "what the user asked".
+      const admittedMessage = pickUserMessage({ session, messages: payload?.messages })
+      if (admittedMessage) {
         const key = agentKey(agent)
-        const text = messageText(payload?.messages?.[0])
+        const text = messageText(admittedMessage)
         const buffer = turnBuffers.get(key) || {}
         turnBuffers.set(key, { ...buffer, userText: text, turn: payload?.turn })
       }
@@ -276,22 +280,41 @@ export function apply(ctx) {
         const buffered = turnBuffers.get(key) || {}
         turnBuffers.delete(key)
         const state = await store.ensure()
-        if (!state.config.judgeEnabled) return
+        // Every early exit records WHY. Without this, "no candidate appeared"
+        // is indistinguishable between a disabled judge, a turn that never met
+        // the trigger, and a model call that failed — all three look identical
+        // from the UI, which makes the chain impossible to debug locally.
+        const skip = (reason, extra) => store.logTrace({
+          at: new Date().toISOString(),
+          ok: false,
+          stage: 'skipped',
+          reason,
+          ...(extra || {}),
+        })
+
+        if (!state.config.judgeEnabled) return skip('judge-disabled')
 
         const messages = safeDeriveMessages(agent)
         const turn = summarizeTurn(messages)
         const userText = buffered.userText || turn.userText
-        if (!userText) return
+        if (!userText) return skip('no-user-text')
+        if (!buffered.userText) {
+          // summarizeTurn's fallback is weaker than the pre-step capture; note it
+          // so a wrong userText is traceable to the missed capture.
+          await skip('user-text-fallback', { preview: userText.slice(0, 120) })
+        }
 
         const verdict = gateTurn({ userText, assistantText: turn.assistantText, toolCalls: turn.toolCalls })
-        if (!verdict.trigger) return
+        if (!verdict.trigger) return skip('no-trigger', { preview: userText.slice(0, 120) })
         if (state.config.judgeSkipTrivialTurns && verdict.trigger === 'decision_closure') {
           // Only judge a convergence turn when real work happened.
-          if (!(turn.toolCalls >= 2 && looksLikeConclusion(turn.assistantText))) return
+          if (!(turn.toolCalls >= 2 && looksLikeConclusion(turn.assistantText))) {
+            return skip('trivial-turn', { trigger: verdict.trigger, toolCalls: turn.toolCalls })
+          }
         }
 
         const cwd = await agentCwd(ctx, agent)
-        if (!cwd) return
+        if (!cwd) return skip('no-cwd', { trigger: verdict.trigger })
         const projectRoot = await findProjectRoot(cwd)
 
         const judged = await scheduleJudge({
@@ -306,7 +329,10 @@ export function apply(ctx) {
             signal,
           }),
         })
-        if (!judged?.worthy || !judged.judged) return
+        if (!judged) {
+          return skip('judge-busy', { trigger: verdict.trigger })
+        }
+        if (!judged.worthy || !judged.judged) return
 
         const candidate = makeCandidate(judged.judged, {
           sessionId: agent?.session?.id || null,
@@ -314,7 +340,15 @@ export function apply(ctx) {
           trigger: verdict.trigger,
         })
         await store.addCandidate(candidate)
-      })().catch(() => {})
+      })().catch((error) => {
+        void store.logTrace({
+          at: new Date().toISOString(),
+          ok: false,
+          stage: 'error',
+          reason: 'stage2-threw',
+          detail: String(error && error.message ? error.message : error).slice(0, 300),
+        })
+      })
     } catch {
       // Never break turn teardown.
     }
@@ -432,11 +466,13 @@ export function apply(ctx) {
       const wantRules = input.layer !== 'memory'
       const wantMemories = input.layer !== 'rule'
       const picks = []
-      if (wantRules) picks.push(...rank(query, store.visibleTo(state, 'rule', root), { limit }))
-      if (wantMemories) picks.push(...rank(query, store.visibleTo(state, 'memory', root), { limit }))
+      // Tag each hit with the collection it came from: rules and memories are
+      // separate arrays, so the layer is known here and nowhere else.
+      if (wantRules) picks.push(...rank(query, store.visibleTo(state, 'rule', root), { limit }).map((e) => ({ ...e, layer: 'rule' })))
+      if (wantMemories) picks.push(...rank(query, store.visibleTo(state, 'memory', root), { limit }).map((e) => ({ ...e, layer: 'memory' })))
 
       // Touch hit counters so future ranking can favour useful entries.
-      const hitIds = new Set(picks.map((p) => p.id))
+      const hitIds = new Set(picks.filter((p) => p.layer === 'memory').map((p) => p.id))
       if (hitIds.size) {
         void store.mutate((s) => {
           for (const m of s.memories) {
@@ -449,7 +485,7 @@ export function apply(ctx) {
 
       const entries = picks.map((e) => ({
         id: e.id,
-        layer: store.state?.memories?.some((m) => m.id === e.id) ? 'memory' : 'rule',
+        layer: e.layer,
         scope: e.scope,
         title: e.title,
         text: e.text,
@@ -809,8 +845,8 @@ async function handleClientAction({ body, store }) {
       const cwd = normalizeText(body.cwd, 500)
       const root = cwd ? await findProjectRoot(cwd) : null
       const picks = [
-        ...rank(body.query || '', store.visibleTo(state, 'rule', root), { limit: 6 }),
-        ...rank(body.query || '', store.visibleTo(state, 'memory', root), { limit: 6 }),
+        ...rank(body.query || '', store.visibleTo(state, 'rule', root), { limit: 6 }).map((e) => ({ ...e, layer: 'rule' })),
+        ...rank(body.query || '', store.visibleTo(state, 'memory', root), { limit: 6 }).map((e) => ({ ...e, layer: 'memory' })),
       ]
       return { status: 'ok', entries: picks }
     }

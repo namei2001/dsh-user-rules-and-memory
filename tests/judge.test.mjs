@@ -187,7 +187,7 @@ test('summarizeTurn tolerates junk input', () => {
 test('the prompt carries the existing entries and the turn', () => {
   const prompt = buildJudgePrompt({
     turnContext: '<turn>用户说要中文</turn>',
-    related: [{ ...makeRule('回复用中文。', { title: '语言' }), __layer: 'rule' }],
+    related: [{ ...makeRule('回复用中文。', { title: '语言' }) }],
     memoryRelated: [makeMemory('部署用 pnpm。', { title: '包管理器' })],
     projectPath: 'C:/proj',
   })
@@ -196,6 +196,24 @@ test('the prompt carries the existing entries and the turn', () => {
   assert.match(prompt, /用户说要中文/)
   assert.match(prompt, /C:\/proj/)
   assert.match(prompt, /"worthy"/)
+})
+
+test('existing entries are labelled with their real layer', () => {
+  // Stored entries carry no layer field (rules and memories live in separate
+  // collections), so the prompt must not guess: guessing labelled every rule
+  // as a memory and misled the judge about which layer to target.
+  const prompt = buildJudgePrompt({
+    turnContext: 't',
+    related: [makeRule('始终用中文回复。', { title: '语言' })],
+    memoryRelated: [makeMemory('部署用 pnpm。', { title: '包管理器' })],
+    projectPath: 'C:/proj',
+  })
+  const rulesSection = prompt.slice(prompt.indexOf('已有规则'), prompt.indexOf('已有记忆'))
+  const memoriesSection = prompt.slice(prompt.indexOf('已有记忆'))
+  assert.match(rulesSection, /\[rule\//)
+  assert.doesNotMatch(rulesSection, /\[memory\//)
+  assert.match(memoriesSection, /\[memory\//)
+  assert.doesNotMatch(memoriesSection, /\[rule\//)
 })
 
 test('the prompt marks empty history explicitly rather than leaving a gap', () => {

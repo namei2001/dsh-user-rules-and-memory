@@ -155,8 +155,12 @@ window.__ModuleLoader__.load({
         alreadyResolved: '这条建议已被处理过，未重复保存。',
         limitReached: '已达数量上限，请先删除或归档一些条目。',
         restore: '恢复',
-        showArchived: '显示已失效',
-        hideArchived: '隐藏已失效',
+        searchPlaceholder: '搜索规则与记忆（标题、内容、标签）',
+        statusFilter: '状态',
+        filters: { active: '生效中', inactive: '已失效', all: '全部' },
+        noMatch: '没有匹配的条目。',
+        clearSearch: '清除',
+        showArchived: '查看已失效',
         editInline: '编辑',
         close: '关闭',
         projectRequired: '请先选择所属项目',
@@ -246,8 +250,12 @@ window.__ModuleLoader__.load({
         alreadyResolved: 'This suggestion was already handled — nothing was saved again.',
         limitReached: 'Limit reached — remove or archive some entries first.',
         restore: 'Restore',
+        searchPlaceholder: 'Search rules and memories (title, text, tags)',
+        statusFilter: 'Status',
+        filters: { active: 'Active', inactive: 'Inactive', all: 'All' },
+        noMatch: 'Nothing matches this filter.',
+        clearSearch: 'Clear',
         showArchived: 'Show inactive',
-        hideArchived: 'Hide inactive',
         editInline: 'Edit',
         close: 'Close',
         projectRequired: 'Pick a project first',
@@ -626,7 +634,8 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState('')
       const [category, setCategory] = useState('user')
       const [notice, setNotice] = useState(null)
-      const [showArchived, setShowArchived] = useState(false)
+      const [statusFilter, setStatusFilter] = useState('active')
+      const [query, setQuery] = useState('')
       // The settings page works across sessions, so every write asks the Host
       // for the all-sessions projection (the turn-tail card asks for its own).
       const run = useCallback((body) => act({ ...body, all: 1 }), [act])
@@ -726,12 +735,32 @@ window.__ModuleLoader__.load({
       }, label)
 
       const pending = data?.pendingCandidates || []
-      const archivedCount = !data ? 0 : (tab === 'rule'
-        ? (data.rules || []).filter((e) => e.status && e.status !== 'active').length
-        : (data.memories || []).filter((e) => e.status && e.status !== 'active').length)
-      const entries = !data
-        ? []
-        : (tab === 'rule' ? data.rules : data.memories).filter((e) => showArchived || !e.status || e.status === 'active')
+      const pool = !data ? [] : (tab === 'rule' ? data.rules : data.memories) || []
+      const inactiveCount = pool.filter((e) => e.status && e.status !== 'active').length
+
+      // Status filter and text search are applied to the SAME list the tabs
+      // count, so a tab never claims more rows than it renders.
+      const needle = query.trim().toLowerCase()
+      const matchesQuery = (e) => {
+        if (!needle) return true
+        const haystack = [
+          e.title || '',
+          e.text || '',
+          ...(Array.isArray(e.tags) ? e.tags : []),
+        ].join('\n').toLowerCase()
+        return haystack.includes(needle)
+      }
+      const matchesStatus = (e) => {
+        const active = !e.status || e.status === 'active'
+        if (statusFilter === 'all') return true
+        return statusFilter === 'active' ? active : !active
+      }
+      const entries = pool.filter((e) => matchesStatus(e) && matchesQuery(e))
+
+      const countPool = (list) => !data ? 0 : (list || []).filter(matchesQuery).filter((e) => {
+        const active = !e.status || e.status === 'active'
+        return statusFilter === 'all' ? true : statusFilter === 'active' ? active : !active
+      }).length
 
       return h('div', { style: styles.wrap },
         h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
@@ -741,11 +770,31 @@ window.__ModuleLoader__.load({
             : null,
         ),
         h('div', { style: styles.sub }, t.subtitle),
-        h('div', { style: { display: 'inline-flex', gap: 4, padding: 3, borderRadius: 999, background: C.bg, border: `1px solid ${C.lineSoft}`, marginBottom: 16 } },
+        h('div', { style: { display: 'inline-flex', gap: 4, padding: 3, borderRadius: 999, background: C.bg, border: `1px solid ${C.lineSoft}`, marginBottom: 12 } },
           // Count what the tab actually lists, so the number and the rows agree.
-          tabBtn('rule', `${t.tabRules} · ${data ? data.rules.filter((e) => e.status !== 'active' ? showArchived : true).length : 0}`),
-          tabBtn('memory', `${t.tabMemories} · ${data ? data.memories.filter((e) => e.status !== 'active' ? showArchived : true).length : 0}`),
+          tabBtn('rule', `${t.tabRules} · ${countPool(data?.rules)}`),
+          tabBtn('memory', `${t.tabMemories} · ${countPool(data?.memories)}`),
           tabBtn('pending', `${t.tabPending} · ${pending.length}`),
+        ),
+
+        tab === 'pending' ? null : h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 14, flexWrap: 'wrap' } },
+          h('input', {
+            className: 'dsus-field small',
+            style: { flex: '1 1 220px', minWidth: 160, maxWidth: 'none' },
+            value: query,
+            placeholder: t.searchPlaceholder,
+            onChange: (e) => setQuery(e.target.value),
+            'aria-label': t.searchPlaceholder,
+          }),
+          query
+            ? h('button', { className: 'dsus-link muted', onClick: () => setQuery('') }, t.clearSearch)
+            : null,
+          h('select', {
+            className: 'dsus-field small',
+            value: statusFilter,
+            onChange: (e) => setStatusFilter(e.target.value),
+            'aria-label': t.statusFilter,
+          }, ['active', 'inactive', 'all'].map((k) => h('option', { key: k, value: k }, t.filters[k]))),
         ),
 
         error ? h('div', { style: { color: C.danger, fontSize: 12, marginBottom: 12 } },
@@ -783,14 +832,17 @@ window.__ModuleLoader__.load({
                   ),
                 ),
 
-                archivedCount > 0
+                inactiveCount > 0 && statusFilter === 'active'
                   ? h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginBottom: 8 } },
-                      h('button', { className: 'dsus-link muted', onClick: () => setShowArchived((v) => !v) },
-                        showArchived ? t.hideArchived : `${t.showArchived} · ${archivedCount}`))
+                      h('button', { className: 'dsus-link muted', onClick: () => setStatusFilter('inactive') },
+                        `${t.showArchived} · ${inactiveCount}`))
                   : null,
 
                 entries.length === 0
-                  ? h('div', { className: 'dsus-empty' }, tab === 'rule' ? t.noRules : t.noMemories)
+                  ? h('div', { className: 'dsus-empty' },
+                      pool.length === 0 || (needle === '' && statusFilter === 'active')
+                        ? (tab === 'rule' ? t.noRules : t.noMemories)
+                        : t.noMatch)
                   : h('div', { style: { marginBottom: 16 } },
                       entries.map((e) => h(EntryRow, {
                         key: e.id, entry: e, layer: tab, t, busy,
@@ -839,8 +891,10 @@ window.__ModuleLoader__.load({
       const [state, setState] = useState(nudgeCache.state)
       useEffect(() => {
         nudgeCache.listeners.add(setState)
+        // Always refresh on subscribe: a card mounted by a new turn must show
+        // current server state, not the snapshot the previous turn cached.
+        void nudgeRefresh()
         if (!nudgeCache.timer) {
-          void nudgeRefresh()
           nudgeCache.timer = setInterval(() => { void nudgeRefresh() }, 10000)
         }
         const onFocus = () => { void nudgeRefresh() }
@@ -875,7 +929,10 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState('')
       const [draftId, setDraftId] = useState(null)
 
-      const state = local || shared
+      // Prefer the shared poll over the snapshot captured after this card's own
+      // write: `local` never expires, so preferring it would freeze this turn's
+      // card on the first candidate it ever saw and hide every later one.
+      const state = shared || local
       const pending = (state?.pendingCandidates || []).filter((c) => !hidden[c.id])
       const top = pending[0]
 

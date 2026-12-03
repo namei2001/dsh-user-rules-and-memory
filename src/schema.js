@@ -44,6 +44,9 @@ export const LIMITS = {
   memoryCount: 1000,
   candidateCount: 120,
   judgeLog: 40,
+  /** Skip entries kept separately so routine skips cannot crowd out judgements. */
+  trace: 60,
+  traceQuietMs: 60000,
 }
 
 export function defaultConfig() {
@@ -77,6 +80,7 @@ export function defaultState() {
     memories: [],
     candidates: [],
     judgeLog: [],
+    trace: [],
     config: defaultConfig(),
     projectPaths: [],
   }
@@ -363,6 +367,9 @@ export function migrateState(raw) {
     memories,
     candidates,
     judgeLog: Array.isArray(s.judgeLog) ? s.judgeLog.slice(-LIMITS.judgeLog) : base.judgeLog,
+    trace: Array.isArray(s.trace)
+      ? s.trace.filter((t) => isPlainObject(t)).slice(-LIMITS.trace)
+      : base.trace,
     config: migrateConfig(s.config),
     projectPaths,
   }

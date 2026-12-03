@@ -78,9 +78,14 @@ export function confidenceFloor(config) {
   return round(base)
 }
 
-function describeExisting(entries, limit = 8) {
+/**
+ * Render existing entries for the prompt. The layer is passed in rather than
+ * read off the entry: rules and memories are stored in separate collections and
+ * an entry carries no layer field, so guessing here labelled every rule as a
+ * memory and biased the judge's layer/target choice.
+ */
+function describeExisting(entries, layer, limit = 8) {
   return entries.slice(0, limit).map((e, index) => {
-    const layer = e.__layer || 'memory'
     const meta = [layer, e.scope, e.category || e.kind].filter(Boolean).join('/')
     return `${index + 1}. id=${e.id} [${meta}] title=${e.title || ''} :: ${String(e.text || '').slice(0, 200)}`
   }).join('\n')
@@ -91,8 +96,8 @@ function describeExisting(entries, limit = 8) {
  * scope, action, and produce a distilled statement — nothing else.
  */
 export function buildJudgePrompt({ turnContext, related, memoryRelated, projectPath }) {
-  const existingRules = describeExisting(related)
-  const existingMemories = describeExisting(memoryRelated)
+  const existingRules = describeExisting(related, 'rule')
+  const existingMemories = describeExisting(memoryRelated, 'memory')
 
   return [
     '你是“用户习惯与规则”的候选评判器。判断这一轮对话是否产生了值得长期保存的信息。',
