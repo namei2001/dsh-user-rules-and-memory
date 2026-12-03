@@ -43,6 +43,9 @@ const CATEGORY_LABELS = {
 
 const CATEGORY_ORDER = ['user', 'feedback', 'project', 'reference']
 
+/** Monotonic suffix for temp state files (see StandardsStore.persist). */
+let writeSeq = 0
+
 /** Walk up from cwd to the first directory containing a marker; else cwd. */
 export async function findProjectRoot(cwd, markers = ['.git']) {
   const start = path.resolve(cwd || '')
@@ -191,9 +194,42 @@ export class StandardsStore {
 
   async persist() {
     await fs.mkdir(this.home, { recursive: true })
-    const tmp = `${this.statePath}.tmp`
-    await fs.writeFile(tmp, `${JSON.stringify(this.state, null, 2)}\n`, 'utf8')
-    await fs.rename(tmp, this.statePath)
+    const body = `${JSON.stringify(this.state, null, 2)}\n`
+    // Unique temp name per write. Two Harness processes (a second GUI instance,
+    // or a summary agent) can write the same `$DSH_HOME` concurrently; a shared
+    // `${statePath}.tmp` lets one writer rename the file out from under the
+    // other, which surfaced in real use as
+    // `ENOENT: no such file or directory, rename '...json.tmp'`.
+    const tmp = `${this.statePath}.${process.pid}.${(writeSeq = (writeSeq + 1) % 1e6)}.tmp`
+    await fs.writeFile(tmp, body, 'utf8')
+    // On Windows, replacing a file another process holds open fails with EPERM
+    // (not a share violation), so retry briefly before giving up on atomicity.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        await fs.rename(tmp, this.statePath)
+        return
+      } catch (error) {
+        const code = error?.code
+        if (code !== 'ENOENT' && code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') {
+          try {
+            await fs.unlink(tmp)
+          } catch {
+            // already gone
+          }
+          throw error
+        }
+        if (attempt === 3) break
+        await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)))
+      }
+    }
+    // Last resort: a direct write. A briefly non-atomic write beats dropping the
+    // state, and the caller's in-memory copy is authoritative either way.
+    try {
+      await fs.unlink(tmp)
+    } catch {
+      // already gone
+    }
+    await fs.writeFile(this.statePath, body, 'utf8')
   }
 
   /**

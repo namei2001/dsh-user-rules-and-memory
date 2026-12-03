@@ -384,6 +384,28 @@ test('skip diagnostics stay out of the judgement log and are de-duplicated', asy
   await rm(home, { recursive: true, force: true })
 })
 
+test('concurrent writers cannot lose the state file to a shared temp name', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'us-race-'))
+  const a = new StandardsStore(home)
+  const b = new StandardsStore(home)
+  await a.ensure()
+  await b.ensure()
+  // Two instances writing the same home concurrently is the real situation when
+  // a second Harness process runs: a shared `<state>.tmp` let one writer rename
+  // the file out from under the other (ENOENT on rename).
+  await Promise.all([
+    a.saveRule('并发写入测试 A', { scope: 'user' }),
+    b.saveRule('并发写入测试 B', { scope: 'user' }),
+    a.saveMemory('并发写入测试记忆 A'),
+    b.saveMemory('并发写入测试记忆 B'),
+  ])
+  const raw = await readFile(join(home, 'user-standards.json'), 'utf8')
+  const parsed = JSON.parse(raw)
+  assert.ok(parsed.rules.length >= 1, 'the state file stayed parseable after concurrent writes')
+  assert.ok(parsed.memories.length >= 1, 'memories survived the concurrent writes')
+  await rm(home, { recursive: true, force: true })
+})
+
 test('config patch clamps out-of-range values and ignores unknown keys', async () => {
   const home = await tmpHome()
   const store = new StandardsStore(home)

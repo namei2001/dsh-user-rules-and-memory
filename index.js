@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @local/dsh-user-standards — Host half (v3).
  *
  * Two durable layers, following the mature mainstream design:
@@ -244,6 +244,10 @@ export function apply(ctx) {
       const agent = payload?.agent
       const session = agent?.session
       noteActiveSession(agent)
+      // Liveness marker (throttled to once per 5 minutes): if this never
+      // appears, the runtime is not delivering the event to this plugin
+      // instance at all, which is a wiring question — not a gate/logic one.
+      noteLiveness(store, 'pre-step-hit')
       // A step's messages are not guaranteed to start with the human's line:
       // injected reminders, tool results and queued notes can precede it. Take
       // the LAST message that survives the Stage 0 gate instead of messages[0],
@@ -266,6 +270,7 @@ export function apply(ctx) {
       const agent = payload?.agent
       if (!agent) return
       const key = agentKey(agent)
+      noteLiveness(store, 'turn-stopping-hit')
 
       // ---- explicit-intent reminders (cheap, unchanged from v2) --------
       void (async () => {
@@ -704,6 +709,22 @@ function memoryIndexLimit(config) {
   const n = Number(config?.memoryIndexMax)
   if (!Number.isFinite(n)) return 20
   return Math.max(0, Math.min(200, Math.floor(n)))
+}
+
+/**
+ * Record that a lifecycle listener actually ran. Kept separate from the gate's
+ * skip reasons because it answers a different question: "did the runtime
+ * deliver the event to this plugin at all?" Without it, a silently unsubscribed
+ * listener and a gate that rejects everything look identical from the UI.
+ * Throttled hard (5 min) so a long turn cannot cycle the buffer.
+ */
+const lastLiveness = new Map()
+function noteLiveness(store, reason, extra) {
+  const now = Date.now()
+  const previous = lastLiveness.get(reason) || 0
+  if (now - previous < 5 * 60 * 1000) return
+  lastLiveness.set(reason, now)
+  void store.logTrace({ at: new Date(now).toISOString(), ok: true, stage: 'listener', reason, ...(extra || {}) })
 }
 
 function looksLikeConclusion(text) {

@@ -27,6 +27,11 @@ Fixes found during real-machine closed-loop testing of 3.0.0.
   the filter would actually render, and the empty state distinguishes "nothing
   stored yet" from "nothing matches".
 - `publicState()` exposes `trace` alongside `judgeLog`.
+- **Listener liveness markers** in `trace` (`stage: 'listener'`): `pre-step-hit`
+  and `turn-stopping-hit`, throttled to once per 5 minutes per reason. They answer
+  a question the skip reasons cannot — "did the runtime deliver this event to the
+  plugin at all?" Without them an unsubscribed listener and a gate that rejects
+  everything look identical from the UI.
 
 ### Fixed
 - **The in-chat review card froze on its first candidate**: `local || shared`
@@ -45,6 +50,15 @@ Fixes found during real-machine closed-loop testing of 3.0.0.
 - **Recall lost its layer**: the tool guessed from id membership and the HTTP
   action dropped the field entirely, so the UI could not tell a rule from a
   memory. Both paths now label every entry.
+- **State writes could be lost when two processes shared `$DSH_HOME`.** The
+  atomic write used a fixed `${statePath}.tmp`, so a second writer could rename
+  that temp file out from under the first: in real use this surfaced as
+  `ENOENT: ... rename 'user-standards.json.tmp'`, recorded in the new `trace`
+  bucket as `stage2-threw`. The temp name is now unique per process and write,
+  the rename is retried on `EPERM`/`EACCES`/`EBUSY` (the Windows failure mode
+  when another process holds the target open), and a direct write is the last
+  resort — losing a write is worse than briefly losing atomicity. Covered by a
+  regression test that runs two stores against one home.
 
 ## [3.0.0] — 2026-12-03
 
