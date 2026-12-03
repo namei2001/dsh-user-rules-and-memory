@@ -1,4 +1,4 @@
-﻿# DSH User Standards · 用户习惯与规则
+# DSH User Standards · 用户习惯与规则
 
 [![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.1-green.svg)](CHANGELOG.md)
 
@@ -115,6 +115,12 @@ Nothing the judge proposes is written until you approve it. The **Pending** tab 
 - a red/green **before → after** comparison when the proposal would update or supersede an existing entry.
 
 Rejecting a candidate is permanent for that turn; approving it is the only path that writes. Archived entries can be restored later, and deleting asks for confirmation first.
+
+The settings page lists every session's candidates and has a **search box** (title, text and tags) plus a **status filter** (active / inactive / all), so a long history stays navigable. It refreshes on its own every 15 seconds and whenever the window regains focus.
+
+## Diagnosing "why did nothing get saved?"
+
+`GET /dsh-user-standards/state` returns a `trace` bucket alongside `judgeLog`. Every early exit of the Stage 2 chain records its reason — `judge-disabled`, `no-user-text`, `no-trigger`, `trivial-turn`, `no-cwd`, `judge-busy`, `stage2-threw` — plus a throttled `pre-step-hit` / `turn-stopping-hit` liveness marker. That distinguishes "the runtime never delivered the event" (wiring) from "the gate rejected this turn" (logic) from "the model call failed" (see `judgeLog`). Skips live in a separate bucket from real judgements and are de-duplicated per reason within 60 seconds.
 
 ## FAQ
 

@@ -1,4 +1,4 @@
-﻿# DSH 用户习惯与规则 · User Standards
+# DSH 用户习惯与规则 · User Standards
 
 [![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.1-green.svg)](CHANGELOG.md)
 
@@ -115,6 +115,12 @@ plugin_manager install_bundle { target: "<本目录的绝对路径>" }
 - 若该提案会更新或取代已有条目，则提供红色**旧**、绿色**新**的前后对比。
 
 拒绝只影响这一次提案且不可撤销；批准是唯一会真正写盘的路径。已归档的条目之后可以恢复，删除前会先确认。
+
+设置页展示所有会话的候选，并提供**搜索框**（标题、正文、标签）与**状态筛选**（生效中 / 已失效 / 全部），历史很长也能翻得动。页面每 15 秒自动刷新，窗口重新获得焦点时也会刷新。
+
+## 排查「为什么什么都没保存？」
+
+`GET /dsh-user-standards/state` 除 `judgeLog` 外还返回一个 `trace` 桶。Stage 2 链路的每个提前退出都会记录原因——`judge-disabled`、`no-user-text`、`no-trigger`、`trivial-turn`、`no-cwd`、`judge-busy`、`stage2-threw`——另有按 5 分钟节流的 `pre-step-hit` / `turn-stopping-hit` 存活标记。这样就能区分「事件根本没送达插件」（接线问题）、「闸门判定本轮不值得记」（逻辑问题）和「模型调用失败」（看 `judgeLog`）。跳过记录与真实评判分桶存放，并按原因在 60 秒内去重。
 
 ## 常见问题
 
