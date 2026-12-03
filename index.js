@@ -261,6 +261,12 @@ export function apply(ctx) {
       const text = messageText(message)
       if (!text.trim()) return
       const key = agentKey(agent)
+      // Last admission wins. `claim()` emits the next-step items first and the
+      // queued turn message last, so within one claim the human's own submission
+      // is the final event; a mid-turn steer is also genuinely the human
+      // speaking, so preferring it over the turn opener is correct. What must
+      // NOT happen is a previous turn's line surviving into this one, which the
+      // `turn` stamp below plus the check in turn-stopping prevents.
       turnBuffers.set(key, { userText: text, turn: payload?.turn, via: 'claimed' })
     } catch {
       // never break the loop
