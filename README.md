@@ -1,6 +1,6 @@
 # DSH User Standards · 用户习惯与规则
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.1-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.2-green.svg)](CHANGELOG.md)
 
 > English &nbsp;·&nbsp; [中文](README.zh.md)
 
@@ -214,4 +214,4 @@ After changes, reload the bundle: set `plugin_manager set_bundle` to `enabled:fa
 
 ## Changelog & License
 
-See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.1** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).
+See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.2** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).

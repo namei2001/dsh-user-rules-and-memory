@@ -44,7 +44,7 @@ import { admitMessage, gateTurn, isOnlyRedacted, messageText, pickUserMessage, s
 import { rank } from './src/recall.js'
 import { judgeTurn, resolveJudgeTarget, scheduleJudge, summarizeTurn } from './src/judge.js'
 
-export const VERSION = '3.0.1'
+export const VERSION = '3.0.2'
 
 // REQUIRED: every service this plugin touches must be declared, or activation
 // fails with `cannot get property "<service>" without inject`.
