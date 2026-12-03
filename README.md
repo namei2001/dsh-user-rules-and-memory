@@ -118,6 +118,15 @@ Rejecting a candidate is permanent for that turn; approving it is the only path 
 
 The settings page lists every session's candidates and has a **search box** (title, text and tags) plus a **status filter** (active / inactive / all), so a long history stays navigable. It refreshes on its own every 15 seconds and whenever the window regains focus.
 
+### Splitting a long entry
+
+Every rule in the managed block is injected on every turn, so a paragraph-sized rule is paid for on every request and dilutes attention. The **拆分 / Split** action on a row turns one long entry into several shorter ones:
+
+- separate the pieces with a line containing only `---` (a blank line would over-split prose that already contains blank lines);
+- the original is **archived**, never deleted, and each piece keeps `supersedes` pointing back at it;
+- scope, tags and category (or memory kind) carry over; a piece identical to an existing active statement is skipped;
+- for rules the managed `AGENTS.md` block is re-rendered, so the old long paragraph stops being injected immediately.
+
 ## Diagnosing "why did nothing get saved?"
 
 `GET /dsh-user-standards/state` returns a `trace` bucket alongside `judgeLog`. Every early exit of the Stage 2 chain records its reason — `judge-disabled`, `no-user-text`, `no-trigger`, `trivial-turn`, `no-cwd`, `judge-busy`, `stage2-threw` — plus a throttled `pre-step-hit` / `turn-stopping-hit` liveness marker. That distinguishes "the runtime never delivered the event" (wiring) from "the gate rejected this turn" (logic) from "the model call failed" (see `judgeLog`). Skips live in a separate bucket from real judgements and are de-duplicated per reason within 60 seconds.

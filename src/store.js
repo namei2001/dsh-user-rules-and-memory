@@ -612,6 +612,66 @@ export class StandardsStore {
     }, { touchRules: layer === 'rule' || targetLayer === 'rule' })
   }
 
+  /**
+   * Split one long entry into several shorter ones.
+   *
+   * A long rule is not a style problem: the whole managed block is injected into
+   * every turn, so a 1.7 KB blob of prose is paid on every request. Splitting
+   * keeps the knowledge while letting the user archive the pieces they no longer
+   * want — and lets the judge/recall work on statements short enough to match.
+   *
+   * The source entry is archived (never deleted) and the pieces carry
+   * `supersedes` back to it, so history stays traceable.
+   *
+   * @param {'rule'|'memory'} layer
+   * @param {string} id
+   * @param {string[]} texts  statements for the replacement entries
+   */
+  async split(layer, id, texts) {
+    const pieces = (Array.isArray(texts) ? texts : [])
+      .map((t) => normalizeText(t))
+      .filter(Boolean)
+    if (pieces.length < 2) return { status: 'too-few' }
+    if (pieces.length > 20) return { status: 'too-many' }
+
+    const key = layer === 'rule' ? 'rules' : 'memories'
+    return this.mutate((s) => {
+      const list = s[key]
+      const source = list.find((e) => e.id === id)
+      if (!source) return { status: 'not-found' }
+      const now = new Date().toISOString()
+      const created = []
+      for (const text of pieces) {
+        const twin = list.find((e) => e.status === 'active'
+          && normalizeScope(e.scope) === normalizeScope(source.scope)
+          && statementKey(e.text) === statementKey(text))
+        if (twin) continue
+        const base = {
+          id: newId(layer === 'rule' ? 'rule' : 'mem'),
+          title: deriveTitle(text),
+          text,
+          scope: source.scope,
+          projectPath: source.projectPath || null,
+          tags: source.tags || [],
+          status: 'active',
+          supersedes: source.id,
+          evidence: source.evidence || null,
+          source: 'split',
+          createdAt: now,
+          updatedAt: now,
+        }
+        created.push(layer === 'rule'
+          ? { ...base, category: source.category || 'user' }
+          : { ...base, kind: source.kind || 'context', entities: source.entities || [], stability: source.stability || 'durable', hitCount: 0, lastRecallAt: null })
+      }
+      if (created.length === 0) return { status: 'duplicate' }
+      list.push(...created)
+      source.status = 'archived'
+      source.updatedAt = now
+      return { status: 'split', count: created.length, entries: created, archived: source.id }
+    }, { touchRules: layer === 'rule' })
+  }
+
   // ---- candidates ----------------------------------------------------------
 
   async addCandidate(candidate) {

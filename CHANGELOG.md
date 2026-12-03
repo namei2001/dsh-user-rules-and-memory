@@ -20,6 +20,19 @@ Fixes found during real-machine closed-loop testing of 3.0.0.
   40-entry window, and de-duplicated per reason within 60s.
 - `searchPlaceholder`, `statusFilter`, `filters.*`, `noMatch`, `clearSearch`
   strings in both locales.
+- **Splitting a long entry** (`store.split()` + the `split` bridge action +
+  a per-row 拆分/Split editor). A long rule is not a style problem: the whole
+  managed block is injected into every turn, so a 1.7 KB paragraph is paid on
+  every request. Splitting archives the source, creates one active entry per
+  piece with a `supersedes` back-pointer and `source: 'split'`, inherits scope,
+  tags, category/kind, skips pieces that duplicate an existing active statement,
+  and rewrites `AGENTS.md` only for rules. The editor separates pieces on a line
+  containing only `---` rather than a blank line, because these entries are prose
+  with blank lines inside them.
+- `stage: 'capture'` trace reason `pre-step-no-user-message`, recording the
+  message count, session origin/depth and the first three messages' source
+  metadata — so a `user-text-fallback` can be attributed either to the Stage 0
+  gate rejecting the human's line or to the line not being in that step's list.
 
 ### Changed
 - The settings page gained a **search box and a status filter**

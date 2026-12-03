@@ -99,10 +99,14 @@ window.__ModuleLoader__.load({
         remove: '删除',
         archive: '归档',
         promote: '转存规则',
+        split: '拆分',
+        splitHint: '用单独一行的 --- 分隔各段。原条目会被归档，各段成为独立条目。',
+        splitTooFew: '至少需要两段。',
+        splitToast: '已拆分为 %s 条。',
+        sources: { manual: '手动', settings: '设置页', agent: 'Agent', command: '命令', 'review-approved': '审核通过', promoted: '转存', split: '拆分' },
         cancel: '取消',
         confirm: '保存修改',
         source: '来源',
-        sources: { manual: '手动', settings: '设置页', agent: 'Agent', command: '命令', 'review-approved': '审核通过', promoted: '转存' },
         memoryHint: '记忆索引最多注入 %s 条；完整内容由 Agent 用 recall 工具查询。',
         scopeHintSettings: '此处默认添加全局内容（所有项目生效）。项目专属内容建议让 Agent 在会话中保存，以自动绑定当前项目。',
         configTitle: '提醒与默认设置',
@@ -194,10 +198,14 @@ window.__ModuleLoader__.load({
         remove: 'Remove',
         archive: 'Archive',
         promote: 'Promote to rule',
+        split: 'Split',
+        splitHint: 'Separate the pieces with a line containing only ---. The original entry is archived and each piece becomes its own entry.',
+        splitTooFew: 'At least two pieces are required.',
+        splitToast: 'Split into %s entries.',
         cancel: 'Cancel',
         confirm: 'Save changes',
         source: 'Source',
-        sources: { manual: 'Manual', settings: 'Settings', agent: 'Agent', command: 'Command', 'review-approved': 'Approved', promoted: 'Promoted' },
+        sources: { manual: 'Manual', settings: 'Settings', agent: 'Agent', command: 'Command', 'review-approved': 'Approved', promoted: 'Promoted', split: 'Split' },
         memoryHint: 'At most %s memories are injected as an index; full content is retrieved by the agent via recall.',
         scopeHintSettings: 'Entries added here are global (all projects). For project-specific entries, ask the agent to save them in-session so the current project is bound automatically.',
         configTitle: 'Reminders & defaults',
@@ -353,10 +361,12 @@ window.__ModuleLoader__.load({
     }
 
     /** One saved entry (rule or memory) with inline edit + lifecycle actions. */
-    function EntryRow({ entry, layer, t, busy, onEdit, onRemove, onArchive, onPromote, onRestore }) {
+    function EntryRow({ entry, layer, t, busy, onEdit, onRemove, onArchive, onPromote, onRestore, onSplit }) {
       const [editing, setEditing] = useState(false)
       const [draft, setDraft] = useState(entry.text)
       const [confirming, setConfirming] = useState(false)
+      const [splitting, setSplitting] = useState(false)
+      const [splitDraft, setSplitDraft] = useState('')
       // Resync when the stored text changes underneath us (agent-side edit, or a
       // restore): otherwise the editor opens on stale text and saving reverts it.
       useEffect(() => { setDraft(entry.text) }, [entry.text])
@@ -365,16 +375,44 @@ window.__ModuleLoader__.load({
         const res = await onEdit(layer, entry.id, draft.trim())
         if (res?.ok && isSaved(res.result)) setEditing(false)
       }
+      // `---` on its own line is the separator: long entries are prose with blank
+      // lines inside, so a blank line would over-split them.
+      const splitPieces = async () => {
+        const pieces = splitDraft.split(/^\s*---\s*$/m).map((p) => p.trim()).filter(Boolean)
+        const res = await onSplit(layer, entry.id, pieces)
+        if (res?.ok && res.result?.status === 'split') setSplitting(false)
+      }
       const scopeLabel = (t.scopes[entry.scope] || entry.scope || t.scopes.user)
       const inactive = entry.status && entry.status !== 'active'
       return h('div', { className: 'dsus-entry', style: inactive ? { opacity: 0.55 } : undefined },
-        !editing
+        splitting
+          ? h(React.Fragment, {},
+              h('textarea', {
+                className: 'dsus-field', value: splitDraft, rows: 6,
+                placeholder: t.splitHint,
+                onChange: (e) => setSplitDraft(e.target.value),
+              }),
+              h('div', { style: { fontSize: 12, color: C.textFaint, marginTop: 6 } }, t.splitHint),
+              h('div', { className: 'dsus-entry-foot' },
+                h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 12 } },
+                  h('button', { className: 'dsus-link', disabled: busy, onClick: splitPieces }, t.split),
+                  h('button', { className: 'dsus-link muted', disabled: busy, onClick: () => { setSplitting(false); setSplitDraft('') } }, t.cancel),
+                ),
+              ),
+            )
+          : null,
+        !splitting && !editing
           ? h('div', { style: { fontSize: 13, lineHeight: 1.55, color: C.text, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, entry.text)
-          : h('textarea', {
+          : null,
+        !splitting && editing
+          ? h('textarea', {
               className: 'dsus-field', value: draft, rows: 2,
               onChange: (e) => setDraft(e.target.value),
-            }),
-        h('div', { className: 'dsus-entry-foot' },
+            })
+          : null,
+        splitting
+          ? null
+          : h('div', { className: 'dsus-entry-foot' },
           h('span', { className: 'dsus-pill' + (entry.scope === 'user' ? ' brand' : '') }, scopeLabel),
           layer === 'rule'
             ? h('span', { className: 'dsus-pill' }, t.categories[entry.category] || entry.category)
@@ -400,6 +438,9 @@ window.__ModuleLoader__.load({
                     layer === 'memory' && !inactive
                       ? h('button', { className: 'dsus-link', disabled: busy, onClick: () => onPromote(layer, entry.id) }, t.promote)
                       : null,
+                    inactive
+                      ? null
+                      : h('button', { className: 'dsus-link', disabled: busy, onClick: () => { setSplitDraft(entry.text); setSplitting(true) } }, t.split),
                     inactive
                       ? null
                       : h('button', { className: 'dsus-link muted', disabled: busy, onClick: () => onArchive(layer, entry.id) }, t.archive),
@@ -701,6 +742,28 @@ window.__ModuleLoader__.load({
         if (isSaved(res.result)) flash(t.savedToast)
         else flash(t.saveFailed, 'err')
       }
+      /**
+       * Split one long entry into several. `pieces` is the already-parsed list, so
+       * the EntryRow owns the textarea and this only reports the outcome — a
+       * failure keeps the editor open with the user's text intact.
+       */
+      const split = async (layer, id, pieces) => {
+        if (!Array.isArray(pieces) || pieces.length < 2) {
+          flash(t.splitTooFew, 'err')
+          return { ok: false, result: { status: 'too-few' } }
+        }
+        const res = await run({ action: 'split', layer, id, texts: pieces })
+        if (res.ok && res.result?.status === 'split') {
+          flash(t.splitToast.replace('%s', String(res.result.count)))
+        } else if (res.ok && res.result?.status === 'duplicate') {
+          flash(t.alreadyExists, 'err')
+        } else if (res.ok && res.result?.status === 'too-many') {
+          flash(t.limitReached, 'err')
+        } else {
+          flash(t.saveFailed, 'err')
+        }
+        return res
+      }
       const saveConfig = async (patch) => {
         const res = await run({ action: 'config', patch })
         if (res.ok) flash(t.savedToast)
@@ -847,6 +910,7 @@ window.__ModuleLoader__.load({
                       entries.map((e) => h(EntryRow, {
                         key: e.id, entry: e, layer: tab, t, busy,
                         onEdit: edit, onRemove: remove, onArchive: archive, onPromote: promote, onRestore: restore,
+                        onSplit: split,
                       }))),
 
                 h(ConfigPanel, { config: data.config, t, busy, onSave: saveConfig }),

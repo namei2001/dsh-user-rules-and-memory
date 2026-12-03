@@ -406,6 +406,60 @@ test('concurrent writers cannot lose the state file to a shared temp name', asyn
   await rm(home, { recursive: true, force: true })
 })
 
+test('splitting a long rule archives it and creates linked short pieces', async () => {
+  const home = await tmpHome()
+  const store = new StandardsStore(home)
+  await store.ensure()
+
+  const long = await store.saveRule('第一段：部署前必须跑全量单测。\n第二段：提交前必须过 lint。', { scope: 'user' })
+  assert.equal(long.status, 'created')
+  const sourceId = long.entry.id
+
+  // Too few pieces is a UI mistake, not a data change.
+  assert.equal((await store.split('rule', sourceId, ['只有一段'])).status, 'too-few')
+  assert.equal((await store.split('rule', 'rule-nope', ['a', 'b'])).status, 'not-found')
+
+  const res = await store.split('rule', sourceId, ['部署前必须跑全量单测。', '提交前必须过 lint。'])
+  assert.equal(res.status, 'split')
+  assert.equal(res.count, 2)
+  assert.equal(res.archived, sourceId)
+
+  const state = await store.ensure()
+  const source = state.rules.find((r) => r.id === sourceId)
+  assert.equal(source.status, 'archived', 'the source is archived, never deleted')
+  const pieces = state.rules.filter((r) => r.supersedes === sourceId)
+  assert.equal(pieces.length, 2)
+  assert.ok(pieces.every((p) => p.status === 'active' && p.source === 'split'))
+  assert.ok(pieces.every((p) => p.text.length < source.text.length), 'pieces are shorter than the source')
+
+  // Only active rules reach the injection block: the long blob must be gone.
+  const agents = await readFile(join(home, 'AGENTS.md'), 'utf8')
+  assert.ok(!agents.includes('第一段：部署前必须跑全量单测。\n第二段'), 'the long paragraph is no longer injected')
+  assert.ok(agents.includes('部署前必须跑全量单测。'))
+  assert.ok(agents.includes('提交前必须过 lint。'))
+
+  // Re-splitting into the same text collapses instead of duplicating.
+  assert.equal((await store.split('rule', sourceId, ['部署前必须跑全量单测。', '提交前必须过 lint。'])).status, 'duplicate')
+  await rm(home, { recursive: true, force: true })
+})
+
+test('splitting a memory keeps it out of AGENTS.md and inherits the kind', async () => {
+  const home = await tmpHome()
+  const store = new StandardsStore(home)
+  await store.ensure()
+
+  const mem = await store.saveMemory('视觉链路要点一：走完整权限。\n视觉链路要点二：用真实 file:// URL。', { kind: 'environment' })
+  const res = await store.split('memory', mem.entry.id, ['视觉链路要点一：走完整权限。', '视觉链路要点二：用真实 file:// URL。'])
+  assert.equal(res.status, 'split')
+
+  const state = await store.ensure()
+  const pieces = state.memories.filter((m) => m.supersedes === mem.entry.id)
+  assert.equal(pieces.length, 2)
+  assert.ok(pieces.every((p) => p.kind === 'environment'), 'the kind travels with the pieces')
+  assert.ok(!existsSync(join(home, 'AGENTS.md')), 'memories are never projected into AGENTS.md')
+  await rm(home, { recursive: true, force: true })
+})
+
 test('config patch clamps out-of-range values and ignores unknown keys', async () => {
   const home = await tmpHome()
   const store = new StandardsStore(home)

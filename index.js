@@ -258,6 +258,27 @@ export function apply(ctx) {
         const text = messageText(admittedMessage)
         const buffer = turnBuffers.get(key) || {}
         turnBuffers.set(key, { ...buffer, userText: text, turn: payload?.turn })
+      } else if (Array.isArray(payload?.messages) && payload.messages.length > 0) {
+        // The capture missed although the step carried messages. Record why, or
+        // the turn-stopping stage can only report the weaker `user-text-fallback`
+        // without saying whether the source gate rejected the human's line or the
+        // line simply was not in this step's list.
+        const sample = payload.messages.slice(0, 3).map((m) => ({
+          kind: m?.source?.kind || null,
+          form: m?.source?.form || null,
+          baseline: Boolean(m?.source?.baseline),
+          admit: admitMessage({ session, message: m }).reason || 'ok',
+        }))
+        void store.logTrace({
+          at: new Date().toISOString(),
+          ok: false,
+          stage: 'capture',
+          reason: 'pre-step-no-user-message',
+          messages: payload.messages.length,
+          origin: session?.header?.origin || null,
+          depth: session?.header?.delegationDepth ?? null,
+          sample,
+        })
       }
     } catch {
       // never break the loop
@@ -846,6 +867,8 @@ async function handleClientAction({ body, store }) {
         : store.updateMemory(body.id, { status: 'active' })
     case 'promote':
       return store.promote(layer, body.id, body.targetLayer)
+    case 'split':
+      return store.split(layer, body.id, body.texts)
     case 'supersede':
       return store.supersede(layer, body.id, body.successorId)
     case 'config':
