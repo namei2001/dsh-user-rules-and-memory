@@ -12,7 +12,7 @@
  *
  * Node-only (fs); no third-party imports.
  */
-import { promises as fs, statSync } from 'node:fs'
+import { promises as fs, statSync, existsSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -25,6 +25,7 @@ import {
   migrateState,
   newId,
   normalizeScope,
+  normalizeStatus,
   normalizeText,
   statementKey,
 } from './schema.js'
@@ -225,6 +226,16 @@ export class StandardsStore {
 
   async syncAgents(scope, projectPath, state) {
     const file = this.agentsPathFor(scope, projectPath)
+    // Never create a project directory that no longer exists. `mkdir` below is
+    // recursive, so without this guard a deleted (or temporarily unmounted)
+    // project would be silently resurrected just to hold an AGENTS.md.
+    if (normalizeScope(scope) === 'project') {
+      try {
+        if (!existsSync(path.dirname(file))) return
+      } catch {
+        return
+      }
+    }
     let existing = ''
     try {
       existing = await fs.readFile(file, 'utf8')
@@ -260,8 +271,10 @@ export class StandardsStore {
   }
 
   async syncAgentsFiles(state) {
-    // Register every project that currently owns project-scope rules BEFORE
-    // rendering, so a freshly used project is written in this same pass.
+    // Two phases on purpose: render every known path first (so a project that
+    // just lost its last rule still gets its block cleared), then forget paths
+    // that own nothing any more. Keeping them forever is what made the review
+    // UI offer long-dead folders as targets.
     for (const rule of state.rules) {
       if (rule.scope !== 'project' || !rule.projectPath) continue
       if (!state.projectPaths.some((p) => samePath(p, rule.projectPath))) {
@@ -275,6 +288,21 @@ export class StandardsStore {
         await this.syncAgents('project', projectPath, state)
       } catch (err) {
         this.logger?.warn?.(`[user-standards] cannot rewrite ${projectPath}: ${err?.message || err}`)
+      }
+    }
+
+    const owned = state.projectPaths.filter((p) => state.rules.some((r) => r.scope === 'project'
+      && samePath(r.projectPath, p) && normalizeStatus(r.status) === 'active'))
+    if (owned.length !== state.projectPaths.length) {
+      state.projectPaths = owned
+      // Callers persist BEFORE projecting, so the pruned list would otherwise
+      // live only in memory and come back from disk on the next load.
+      if (this.state) {
+        try {
+          await this.persist()
+        } catch (err) {
+          this.logger?.warn?.(`[user-standards] cannot persist pruned paths: ${err?.message || err}`)
+        }
       }
     }
   }

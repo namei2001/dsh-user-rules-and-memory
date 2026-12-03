@@ -135,8 +135,11 @@ export function apply(ctx) {
     if (typeof dispose === 'function') disposers.push(dispose)
   }
 
-  // Eager-load so the first turn's memory index is populated.
-  void store.ensure().catch(() => {})
+  // Eager-load so the first turn's memory index is populated. boot() also
+  // reconciles every AGENTS.md and prunes project paths that no longer own a
+  // rule, so a migrated or drifted profile is fixed before the first turn
+  // instead of waiting for the next write.
+  void store.boot().catch(() => {})
 
   // ---- System prompt: the save/recall contract ----------------------------
   track(ctx.systemPrompt.section({

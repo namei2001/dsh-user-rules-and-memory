@@ -126,8 +126,48 @@ test('removing the last project rule clears that project file but keeps others',
   await rm(p2, { recursive: true, force: true })
 })
 
-test('AGENTS.md is not rewritten when only a memory changes', async () => {
+test('a project that no longer exists is forgotten instead of rewritten', async () => {
   const home = await tmpHome()
+  const project = await makeProject()
+  const store = new StandardsStore(home)
+
+  const saved = await store.saveRule('该目录用 pnpm', { scope: 'project', projectPath: project })
+  let state = await store.ensure()
+  assert.equal(state.projectPaths.length, 1)
+
+  // Simulate the folder being deleted while its rule is still stored: the rule
+  // must survive, but the plugin must not resurrect the directory (nor keep
+  // rewriting a block into it).
+  await rm(project, { recursive: true, force: true })
+  await store.syncAgentsFiles(state)
+  assert.equal(existsSync(join(project, 'AGENTS.md')), false, 'deleted dir was recreated')
+  state = await store.ensure()
+  assert.equal(state.rules.find((r) => r.id === saved.entry.id).status, 'active', 'rule lost')
+
+  // Once that rule is gone, the dead path is forgotten too — otherwise the
+  // review UI keeps offering it as a target forever.
+  await store.removeRule(saved.entry.id)
+  state = await store.ensure()
+  assert.equal(state.projectPaths.length, 0, 'dead project path was not pruned')
+
+  // ...and the pruned list must reach disk, not just the in-memory copy.
+  const reloaded = new StandardsStore(home)
+  const reloadedState = await reloaded.ensure()
+  assert.equal(reloadedState.projectPaths.length, 0, 'pruned paths came back on reload')
+
+  // A live project that still owns a rule is kept.
+  const alive = await makeProject()
+  await store.saveRule('该目录用 npm', { scope: 'project', projectPath: alive })
+  state = await store.ensure()
+  await store.syncAgentsFiles(state)
+  state = await store.ensure()
+  assert.equal(state.projectPaths.length, 1, 'live project path was pruned')
+
+  await rm(home, { recursive: true, force: true })
+  await rm(alive, { recursive: true, force: true })
+})
+
+test('AGENTS.md is not rewritten when only a memory changes', async () => {  const home = await tmpHome()
   const store = new StandardsStore(home)
   await store.saveRule('规则一', { scope: 'user' })
   const file = join(home, 'AGENTS.md')
