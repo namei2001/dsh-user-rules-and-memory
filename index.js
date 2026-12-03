@@ -1,37 +1,56 @@
 /**
- * @local/dsh-user-standards — Host half (v2: rules + memory, user/project scope)
+ * @local/dsh-user-standards — Host half (v3).
  *
  * Two durable layers, following the mature mainstream design:
- * - RULES (explicit, always-injected hard constraints) live in AGENTS.md:
- *     * user-global rules  -> $DSH_HOME/AGENTS.md (injected in every project)
- *     * project rules      -> <projectRoot>/AGENTS.md (injected in that project)
- * - MEMORY (implicit, retrievable soft notes) lives in a structured store:
- *     * a lightweight index is contributed as dynamic prompt CONTEXT per agent
- *     * full notes are fetched on demand through the `user_standards_recall` tool
+ * - RULES (explicit, always-injected) are projected into AGENTS.md managed
+ *   blocks: user scope -> $DSH_HOME/AGENTS.md, project scope -> <root>/AGENTS.md.
+ *   dsh-agent-instructions injects those files; this plugin never hand-rolls it.
+ * - MEMORY (implicit, retrievable) stays in a structured store: only a compact
+ *   index enters the prompt, and `user_standards_recall` fetches full text.
  *
- * DSH's built-in dsh-agent-instructions plugin injects AGENTS.md automatically;
- * this plugin never hand-rolls injection, it only regenerates the managed block.
+ * What v3 adds to v2:
+ * - Stage 0 input purification: subagent sessions and non-user sources can no
+ *   longer reach the store (the v2 blacklist let a whole subagent report in).
+ * - Stage 2 semantic judgement: one cheap asynchronous model call decides
+ *   whether a turn produced something durable, and whether it duplicates,
+ *   updates, or supersedes an existing entry — replacing the regex-and-prefix
+ *   fingerprint that could never tell a one-off task from a standing rule.
+ * - Candidates: the judge never writes. It files a reviewable candidate that
+ *   the user approves, edits, or rejects.
  *
- * Structured state (rules, memories, config, nudge statistics) lives in a
- * single JSON file owned by this plugin; AGENTS.md files are projections.
+ * This file is the composition root only: wiring, tools, commands, events and
+ * the HTTP bridge. Storage lives in src/store.js, judgement in src/judge.js,
+ * input purification in src/gate.js, ranking in src/recall.js.
  */
-import { promises as fs, existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const STATE_FILE = 'user-standards.json'
-const AGENTS_FILE = 'AGENTS.md'
-const MANAGED_BEGIN = '<!-- BEGIN DSH USER STANDARDS (managed by @local/dsh-user-standards) -->'
-const MANAGED_END = '<!-- END DSH USER STANDARDS -->'
+import {
+  LIMITS,
+  MEMORY_KINDS,
+  RULE_CATEGORIES,
+  defaultState,
+  deriveTitle,
+  makeCandidate,
+  normalizeText,
+} from './src/schema.js'
+import {
+  StandardsStore,
+  findProjectRoot,
+  findProjectRootSync,
+  samePath,
+} from './src/store.js'
+import { admitMessage, gateTurn, isOnlyRedacted, messageText, scrubSecrets } from './src/gate.js'
+import { rank } from './src/recall.js'
+import { judgeTurn, resolveJudgeTarget, scheduleJudge, summarizeTurn } from './src/judge.js'
 
-const CATEGORY_LABELS = {
-  user: '用户偏好 / Preferences',
-  feedback: '纠正与反馈 / Corrections & feedback',
-  project: '项目约定 / Project conventions',
-  reference: '参考资料 / Reference',
-}
+export const VERSION = '3.0.0'
 
-const SCOPES = ['user', 'project']
+// REQUIRED: every service this plugin touches must be declared, or activation
+// fails with `cannot get property "<service>" without inject`.
+export const inject = ['systemPrompt', 'tools', 'commands', 'webServer', 'workingDirectory', 'llm']
+
+const OUR_SOURCE = 'dsh-user-standards'
 
 function resolveHome() {
   const profile = process.env.DSH_PROFILE_DIR
@@ -45,601 +64,32 @@ function resolveHome() {
   return path.join(os.homedir(), '.dsh')
 }
 
-function defaultConfig() {
-  return {
-    nudgesEnabled: true,
-    repeatThreshold: 2,
-    confirmOnNudge: true,
-    autoSaveOnExplicit: true,
-    cooldownMinutes: 30,
-    rememberDefault: 'memory', // 'memory' | 'rule' — "记住 X" target
-    memoryIndexMax: 20, // max entries in the always-injected memory index
-  }
-}
-
-function defaultState() {
-  return {
-    version: 2,
-    rules: [], // {id, text, category, scope, reason?, source, createdAt, updatedAt}
-    memories: [], // {id, text, scope, projectPath?, category?, source, createdAt, updatedAt, lastRecallAt?}
-    config: defaultConfig(),
-    observations: {},
-    nudges: {},
-    // Every project root that has ever received a managed AGENTS.md block.
-    // Kept even after its last rule is removed, so cleanup can re-render the
-    // empty block instead of leaving a deleted rule injected in that project.
-    projectPaths: [],
-  }
-}
-
-function newId(prefix) {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`
-}
-
-function normalize(text) {
-  return String(text || '').replace(/\s+/g, ' ').trim().toLowerCase()
-}
-
-function fingerprint(text) {
-  return normalize(text).slice(0, 120)
-}
-
-// Strip a leading meta-correction so the saved rule is a standing instruction,
-// not the user's corrective phrasing. Conservative: only clear meta prefixes.
-function distill(text) {
-  const original = String(text || '').trim()
-  let s = original
-  s = s.replace(/^(不对吧|不对|不是这样|别这样|错了|错了吧)[，,、:：\s-]*/, '')
-  s = s.replace(/^(应该是这样|应该是|我(说过|提过)|你又[^\n，,]{0,12}了)[，,、:：\s-]*/, '')
-  s = s.replace(/^(actually|no,?\s*)/i, '')
-  return s.trim() || original
-}
-
-const CORRECTION_RE = /不对|不是这样|应该是|改成|不要|别这样|错了|我说过|我提过|重复|你又|again|instead|actually|no[, ]|don['’]t|i (said|told)/i
-// Explicit *rule* intent — strong, always-injected constraints.
-const RULE_RE = /写入配置|写进配置|写进习惯|加入规则|写入规则|全局规则|以后都|从现在起|从今以后|永久|始终|总是|强制|别忘了|always do|from now on|save (this )?as a rule/i
-// Generic "remember" intent — defaults to MEMORY unless RULE_RE also matches.
-const REMEMBER_RE = /记住|记得|别忘了|remember (this|that)?|save this/i
-
-function textFromMessage(message) {
+/** Current cwd for an agent, without throwing when services are unavailable. */
+async function agentCwd(ctx, agent) {
   try {
-    const blocks = message?.content || []
-    return blocks.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n')
+    const wd = ctx.workingDirectory
+    if (wd?.get && agent?.session) {
+      const cwd = wd.get(agent.session)
+      if (cwd) return cwd
+    }
+  } catch {
+    // fall through to the immutable header
+  }
+  try {
+    return agent?.session?.header?.cwd || ''
   } catch {
     return ''
   }
 }
 
-function normalizeScope(scope) {
-  return SCOPES.includes(scope) ? scope : 'user'
-}
-
-/** Walk up from cwd to find the first directory containing a marker; else cwd. */
-async function findProjectRoot(cwd, markers = ['.git']) {
-  let dir = path.resolve(cwd || '')
-  for (;;) {
-    let found = false
-    for (const marker of markers) {
-      try {
-        await fs.access(path.join(dir, marker))
-        found = true
-        break
-      } catch {
-        // try next marker
-      }
-    }
-    if (found) return dir
-    const parent = path.dirname(dir)
-    if (!parent || parent === dir) return path.resolve(cwd || '')
-    dir = parent
+function isOurMessage(message) {
+  try {
+    return message?.source?.kind === OUR_SOURCE
+  } catch {
+    return false
   }
 }
 
-function samePath(a, b) {
-  if (!a || !b) return false
-  const norm = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  return norm(a) === norm(b)
-}
-
-/** Synchronous counterpart of findProjectRoot for prompt-assembly text fns. */
-function findProjectRootSync(cwd, markers = ['.git']) {
-  let dir = path.resolve(cwd || '')
-  for (;;) {
-    let found = false
-    for (const marker of markers) {
-      try {
-        // eslint-disable-next-line no-undef
-        if (existsSync(path.join(dir, marker))) { found = true; break }
-      } catch { /* try next marker */ }
-    }
-    if (found) return dir
-    const parent = path.dirname(dir)
-    if (!parent || parent === dir) return path.resolve(cwd || '')
-    dir = parent
-  }
-}
-
-/** Render the AGENTS.md managed block for a given scope. */
-function renderManagedBlock(state, scope) {
-  const rules = state.rules.filter((r) => normalizeScope(r.scope) === scope)
-  const lines = [
-    MANAGED_BEGIN,
-    '',
-    '## 用户习惯与规则 / User standards',
-    '',
-    scope === 'user'
-      ? '以下规则由用户在 DeepSeek Harness 中设定，适用于所有项目，请始终遵守：'
-      : '以下规则由用户在 DeepSeek Harness 中设定，仅适用于当前项目，请始终遵守：',
-    '',
-  ]
-  let any = false
-  for (const [key, label] of Object.entries(CATEGORY_LABELS)) {
-    const group = rules.filter((r) => (r.category || 'user') === key)
-    if (!group.length) continue
-    any = true
-    lines.push(`### ${label}`, '')
-    for (const rule of group) lines.push(`- ${rule.text}`)
-    lines.push('')
-  }
-  if (!any) lines.push('- （暂无规则 / No rules yet）', '')
-  lines.push(MANAGED_END)
-  return lines.join('\n')
-}
-
-class StandardsStore {
-  constructor(home) {
-    this.home = home
-    this.statePath = path.join(home, STATE_FILE)
-    this.state = null
-    this.chain = Promise.resolve()
-    this.logger = null
-    this.ctx = null
-    // Cache of project-root -> AGENTS.md path, populated lazily.
-    this.projectRoots = new Map()
-  }
-
-  agentsPathFor(scope, projectPath) {
-    if (scope === 'project') {
-      const key = path.resolve(projectPath || '')
-      return path.join(key, AGENTS_FILE)
-    }
-    return path.join(this.home, AGENTS_FILE)
-  }
-
-  async ensure() {
-    if (this.state) return this.state
-    let loaded = defaultState()
-    try {
-      const raw = await fs.readFile(this.statePath, 'utf8')
-      const parsed = JSON.parse(raw)
-      const base = defaultState()
-      const migratedRules = (Array.isArray(parsed.rules) ? parsed.rules : []).map((r) => ({
-        ...r,
-        scope: normalizeScope(r.scope),
-      }))
-      loaded = {
-        ...base,
-        ...parsed,
-        version: 2,
-        config: { ...base.config, ...(parsed.config || {}) },
-        rules: migratedRules,
-        memories: Array.isArray(parsed.memories) ? parsed.memories : [],
-        projectPaths: Array.isArray(parsed.projectPaths)
-          ? parsed.projectPaths
-          : [...new Set(migratedRules.filter((r) => r.scope === 'project' && r.projectPath).map((r) => r.projectPath))],
-        observations: parsed.observations && typeof parsed.observations === 'object' ? parsed.observations : {},
-        nudges: parsed.nudges && typeof parsed.nudges === 'object' ? parsed.nudges : {},
-      }
-    } catch (err) {
-      if (err?.code !== 'ENOENT') this.logger?.warn?.(`[user-standards] failed to read state: ${err?.message || err}`)
-    }
-    this.state = loaded
-    return this.state
-  }
-
-  async persist() {
-    await fs.mkdir(this.home, { recursive: true })
-    const tmp = `${this.statePath}.tmp`
-    await fs.writeFile(tmp, JSON.stringify(this.state, null, 2), 'utf8')
-    await fs.rename(tmp, this.statePath)
-  }
-
-  async syncAgents(scope, projectPath) {
-    const file = this.agentsPathFor(scope, projectPath)
-    let existing = ''
-    try {
-      existing = await fs.readFile(file, 'utf8')
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err
-    }
-    let stripped = existing
-    const begin = existing.indexOf(MANAGED_BEGIN)
-    const end = existing.indexOf(MANAGED_END)
-    if (begin !== -1 && end !== -1 && end > begin) {
-      stripped = existing.slice(0, begin) + existing.slice(end + MANAGED_END.length)
-    }
-    const block = renderManagedBlock(this.state, scope)
-    const final = `${stripped.trimEnd()}\n\n${block}\n`
-    await fs.mkdir(path.dirname(file), { recursive: true })
-    await fs.writeFile(file, final, 'utf8')
-  }
-
-  async syncAllFiles() {
-    const state = await this.ensure()
-    await this.syncAgents('user', null)
-    // Re-render EVERY project that ever received a managed block, including
-    // ones whose last rule was just removed — otherwise a deleted rule would
-    // stay injected in that project's AGENTS.md forever.
-    const projectPaths = new Set([
-      ...(state.projectPaths || []),
-      ...state.rules.filter((r) => r.scope === 'project' && r.projectPath).map((r) => r.projectPath),
-    ])
-    for (const p of projectPaths) await this.syncAgents('project', p)
-  }
-
-  mutate(fn) {
-    const next = this.chain.then(async () => {
-      const state = await this.ensure()
-      const result = await fn(state)
-      await this.persist()
-      await this.syncAllFiles()
-      return result
-    })
-    // Keep the chain alive even if one mutation fails.
-    this.chain = next.catch((err) => {
-      this.logger?.warn?.(`[user-standards] mutation failed: ${err?.message || err}`)
-    })
-    return next
-  }
-
-  async publicState() {
-    const s = await this.ensure()
-    return {
-      version: s.version,
-      rules: s.rules,
-      memories: s.memories,
-      config: s.config,
-      stats: {
-        totalRules: s.rules.length,
-        userRules: s.rules.filter((r) => normalizeScope(r.scope) === 'user').length,
-        projectRules: s.rules.filter((r) => normalizeScope(r.scope) === 'project').length,
-        totalMemories: s.memories.length,
-        observations: Object.keys(s.observations).length,
-        pendingNudges: Object.keys(s.nudges).filter((k) => k !== '__lastAt' && s.nudges[k] && !s.nudges[k].nudged).length,
-      },
-      agentsPath: this.agentsPathFor('user', null),
-      rememberDefault: s.config.rememberDefault,
-    }
-  }
-
-  // ---- RULES ---------------------------------------------------------------
-
-  async saveRule(text, options = {}) {
-    const clean = String(text || '').trim()
-    if (!clean) return { status: 'empty' }
-    const scope = normalizeScope(options.scope || 'user')
-    // Resolve to the project root (.git ancestor) so rules saved from a
-    // subdirectory are found by the same root used by the injected AGENTS.md
-    // chain and by memoryIndex()/recall(). Falls back to the given path.
-    const projectPath = scope === 'project' ? await findProjectRoot(options.projectPath || '') : undefined
-    return this.mutate((s) => {
-      const fp = fingerprint(clean)
-      const existing = s.rules.find((r) => fingerprint(r.text) === fp && normalizeScope(r.scope) === scope
-        && (scope !== 'project' || samePath(r.projectPath, projectPath)))
-      if (existing) return { status: 'duplicate', rule: existing }
-      const now = new Date().toISOString()
-      const rule = {
-        id: newId('rule'),
-        text: clean,
-        category: options.category || 'user',
-        scope,
-        ...(projectPath ? { projectPath } : {}),
-        reason: options.reason || '',
-        source: options.source || 'settings',
-        createdAt: now,
-        updatedAt: now,
-      }
-      s.rules.push(rule)
-      if (projectPath && !(s.projectPaths || []).some((p) => samePath(p, projectPath))) {
-        s.projectPaths = [...(s.projectPaths || []), projectPath]
-      }
-      return { status: 'created', rule }
-    })
-  }
-
-  async updateRule(id, text) {
-    const clean = String(text || '').trim()
-    if (!clean) return { status: 'empty' }
-    return this.mutate((s) => {
-      const rule = s.rules.find((r) => r.id === id)
-      if (!rule) return { status: 'not-found' }
-      rule.text = clean
-      rule.updatedAt = new Date().toISOString()
-      return { status: 'updated', rule }
-    })
-  }
-
-  async removeRule(id) {
-    return this.mutate((s) => {
-      const before = s.rules.length
-      s.rules = s.rules.filter((r) => r.id !== id)
-      return { status: s.rules.length < before ? 'removed' : 'not-found' }
-    })
-  }
-
-  // ---- MEMORY --------------------------------------------------------------
-
-  async saveMemory(text, options = {}) {
-    const clean = String(text || '').trim()
-    if (!clean) return { status: 'empty' }
-    const scope = normalizeScope(options.scope || 'user')
-    // Resolve to the project root (.git ancestor) consistently with saveRule
-    // and with the root used by memoryIndex()/recall().
-    const projectPath = scope === 'project' ? await findProjectRoot(options.projectPath || '') : undefined
-    return this.mutate((s) => {
-      const fp = fingerprint(clean)
-      const existing = s.memories.find((m) => fingerprint(m.text) === fp && normalizeScope(m.scope) === scope
-        && (scope !== 'project' || samePath(m.projectPath, projectPath)))
-      if (existing) return { status: 'duplicate', memory: existing }
-      const now = new Date().toISOString()
-      const memory = {
-        id: newId('mem'),
-        text: clean,
-        scope,
-        ...(projectPath ? { projectPath } : {}),
-        category: options.category || 'user',
-        source: options.source || 'settings',
-        createdAt: now,
-        updatedAt: now,
-      }
-      s.memories.push(memory)
-      return { status: 'created', memory }
-    })
-  }
-
-  async updateMemory(id, text) {
-    const clean = String(text || '').trim()
-    if (!clean) return { status: 'empty' }
-    return this.mutate((s) => {
-      const memory = s.memories.find((m) => m.id === id)
-      if (!memory) return { status: 'not-found' }
-      memory.text = clean
-      memory.updatedAt = new Date().toISOString()
-      return { status: 'updated', memory }
-    })
-  }
-
-  async removeMemory(id) {
-    return this.mutate((s) => {
-      const before = s.memories.length
-      s.memories = s.memories.filter((m) => m.id !== id)
-      return { status: s.memories.length < before ? 'removed' : 'not-found' }
-    })
-  }
-
-  /**
-   * Build the lightweight memory index contributed as dynamic prompt context.
-   * Includes all user-scope memories plus project-scope memories for cwd's root.
-   */
-  async memoryIndex(cwd) {
-    const s = await this.ensure()
-    const root = cwd ? await findProjectRoot(cwd) : null
-    const visible = s.memories.filter((m) => {
-      const scope = normalizeScope(m.scope)
-      if (scope === 'user') return true
-      if (scope === 'project' && root) return samePath(m.projectPath, root)
-      return false
-    })
-    const max = Math.max(0, Math.min(200, Number.isFinite(Number(s.config.memoryIndexMax)) ? Number(s.config.memoryIndexMax) : 20))
-    const items = max === 0 ? [] : visible.slice(-max)
-    if (!items.length) return ''
-    const lines = items.map((m, i) => {
-      const scopeLabel = normalizeScope(m.scope) === 'user' ? '用户' : '项目'
-      return `${i + 1}. [${scopeLabel}记忆] ${m.text}`
-    })
-    return [
-      '## 已保存的记忆 / Saved memories (index)',
-      '',
-      '以下是用户让你记住的长期信息（软参考，非强制规则）。与当前任务相关时用 `user_standards_recall` 工具查询完整内容；',
-      '这些条目不是硬性规则，不要把它当成 always 指令。',
-      '',
-      ...lines,
-    ].join('\n')
-  }
-
-  async recall(query, cwd, limit = 10) {
-    const s = await this.ensure()
-    const root = cwd ? await findProjectRoot(cwd) : null
-    const visible = s.memories.filter((m) => {
-      const scope = normalizeScope(m.scope)
-      if (scope === 'user') return true
-      if (scope === 'project' && root) return samePath(m.projectPath, root)
-      return false
-    })
-    const needle = normalize(query)
-    const scored = visible.map((m) => {
-      const hay = normalize(m.text)
-      let score = 0
-      if (needle && hay.includes(needle)) score += 10
-      // Simple token overlap for multi-word queries.
-      const tokens = needle.split(/\s+/).filter((t) => t.length > 1)
-      for (const t of tokens) if (hay.includes(t)) score += 1
-      return { m, score }
-    })
-    const picks = scored
-      .filter((x) => !needle || x.score > 0)
-      .sort((a, b) => b.score - a.score || (b.m.updatedAt || '').localeCompare(a.m.updatedAt || ''))
-      .slice(0, Math.max(1, Math.min(50, Number(limit) || 10)))
-    if (!picks.length) return { query, count: 0, memories: [] }
-    const ids = picks.map((p) => p.m.id)
-    // Touch lastRecallAt without a full mutation chain dependency:
-    this.mutate((s2) => {
-      for (const m of s2.memories) if (ids.includes(m.id)) m.lastRecallAt = new Date().toISOString()
-    }).catch(() => {})
-    return {
-      query,
-      count: picks.length,
-      memories: picks.map((p) => ({
-        id: p.m.id,
-        text: p.m.text,
-        scope: p.m.scope,
-        category: p.m.category,
-        createdAt: p.m.createdAt,
-      })),
-    }
-  }
-
-  // ---- CONFIG & NUDGES -----------------------------------------------------
-
-  async updateConfig(patch) {
-    return this.mutate((s) => {
-      const allowed = [
-        'nudgesEnabled', 'repeatThreshold', 'confirmOnNudge', 'autoSaveOnExplicit',
-        'cooldownMinutes', 'rememberDefault', 'memoryIndexMax',
-      ]
-      for (const key of allowed) {
-        if (Object.prototype.hasOwnProperty.call(patch || {}, key)) s.config[key] = patch[key]
-      }
-      s.config.repeatThreshold = Math.max(1, Math.min(10, Number.isFinite(Number(s.config.repeatThreshold)) ? Number(s.config.repeatThreshold) : 2))
-      const cooldown = Number(s.config.cooldownMinutes)
-      s.config.cooldownMinutes = Math.max(0, Math.min(1440, Number.isFinite(cooldown) ? cooldown : 30))
-      s.config.memoryIndexMax = Math.max(0, Math.min(200, Number.isFinite(Number(s.config.memoryIndexMax)) ? Number(s.config.memoryIndexMax) : 20))
-      if (!['memory', 'rule'].includes(s.config.rememberDefault)) s.config.rememberDefault = 'memory'
-      return { status: 'updated', config: s.config }
-    })
-  }
-
-  async recordObservation(rawText, sourceKind, cwd) {
-    if (sourceKind === 'dsh-user-standards') return null
-    const text = String(rawText || '').trim()
-    if (!text || text.length > 2000) return null
-    const isRuleIntent = RULE_RE.test(text)
-    const isRemember = REMEMBER_RE.test(text)
-    const isCorrection = CORRECTION_RE.test(text)
-    if (!isRuleIntent && !isRemember && !isCorrection) return null
-    const fp = fingerprint(text)
-    if (!fp) return null
-
-    return this.mutate((s) => {
-      if (isRuleIntent && s.config.autoSaveOnExplicit) {
-        // Strong rule intent: nudge the agent to call the save-rule tool.
-        s.nudges[`explicit:${fp}`] = {
-          text: distill(text).slice(0, 240),
-          explicit: true,
-          target: 'rule',
-          scope: 'user',
-          cwd: cwd || null,
-          count: 1,
-          created: Date.now(),
-          agentNotified: false,
-        }
-        return { kind: 'explicit', fp }
-      }
-      if (isRemember && s.config.autoSaveOnExplicit) {
-        // Generic "remember X": nudge toward MEMORY, not a hard rule.
-        s.nudges[`remember:${fp}`] = {
-          text: distill(text).slice(0, 240),
-          explicit: true,
-          target: s.config.rememberDefault === 'rule' ? 'rule' : 'memory',
-          scope: 'user',
-          cwd: cwd || null,
-          count: 1,
-          created: Date.now(),
-          agentNotified: false,
-        }
-        return { kind: 'remember', fp }
-      }
-      if (!s.config.nudgesEnabled) return null
-      const obs = s.observations[fp] || { count: 0, sample: distill(text).slice(0, 240), last: 0 }
-      obs.count += 1
-      obs.last = Date.now()
-      obs.sample = distill(text).slice(0, 240)
-      s.observations[fp] = obs
-
-      const keys = Object.keys(s.observations)
-      if (keys.length > 200) {
-        const sorted = keys.sort((a, b) => (s.observations[a].last || 0) - (s.observations[b].last || 0))
-        for (const k of sorted.slice(0, keys.length - 200)) delete s.observations[k]
-      }
-
-      const lastNudgeAt = Number(s.nudges.__lastAt || 0)
-      const cooled = Date.now() - lastNudgeAt >= s.config.cooldownMinutes * 60000
-      if (obs.count >= s.config.repeatThreshold && cooled) {
-        s.nudges[`correction:${fp}`] = {
-          text: obs.sample,
-          target: 'memory', // repeated corrections default to memory unless user says otherwise
-          scope: 'user',
-          cwd: cwd || null,
-          count: obs.count,
-          created: Date.now(),
-          agentNotified: false,
-        }
-        return { kind: 'correction', fp, count: obs.count }
-      }
-      return { kind: 'observed', fp, count: obs.count }
-    })
-  }
-
-  async getSuggestion() {
-    const s = await this.ensure()
-    const pending = Object.entries(s.nudges)
-      .filter(([k, n]) => k !== '__lastAt' && n && !n.nudged && !n.saved)
-      .sort((a, b) => (b[1].created || 0) - (a[1].created || 0))
-    if (!pending.length) return null
-    const [key, nudge] = pending[0]
-    return {
-      key,
-      text: nudge.text,
-      count: nudge.count || 1,
-      explicit: !!nudge.explicit,
-      target: nudge.target || 'memory',
-      scope: nudge.scope || 'user',
-      cwd: nudge.cwd || null,
-      confirmOnNudge: !!s.config.confirmOnNudge,
-    }
-  }
-
-  async markAgentNotified(key) {
-    return this.mutate((s) => {
-      if (key && s.nudges[key]) s.nudges[key].agentNotified = true
-      s.nudges.__lastAt = Date.now()
-    })
-  }
-
-  async markNudged(key) {
-    return this.mutate((s) => {
-      if (key && s.nudges[key]) s.nudges[key].nudged = true
-    })
-  }
-
-  async dismissSuggestion(key) {
-    return this.mutate((s) => {
-      if (key) delete s.nudges[key]
-      s.nudges.__lastAt = Date.now()
-    })
-  }
-
-  async applyUpdate(body) {
-    const action = body?.action
-    if (action === 'add') {
-      return body.layer === 'memory'
-        ? this.saveMemory(body.text, { scope: body.scope, source: 'settings' })
-        : this.saveRule(body.text, { category: body.category, scope: body.scope, projectPath: body.projectPath, source: 'settings' })
-    }
-    if (action === 'update') {
-      return body.layer === 'memory' ? this.updateMemory(body.id, body.text) : this.updateRule(body.id, body.text)
-    }
-    if (action === 'remove') {
-      return body.layer === 'memory' ? this.removeMemory(body.id) : this.removeRule(body.id)
-    }
-    if (action === 'config') return this.updateConfig(body.patch)
-    if (action === 'dismiss') return this.dismissSuggestion(body.key)
-    if (action === 'nudged') return this.markNudged(body.key)
-    return { status: 'unknown-action' }
-  }
-}
-
-/** Helpers for the HTTP bridge (proven pattern from api-usage-tracker). */
 function json(value, init = {}) {
   return new Response(JSON.stringify(value), {
     ...init,
@@ -659,7 +109,7 @@ function nodeJson(res, status, value) {
   res.end(JSON.stringify(value))
 }
 
-function readRequestBody(req, limit = 16384) {
+function readRequestBody(req, limit = 32768) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
@@ -677,37 +127,18 @@ function readRequestBody(req, limit = 16384) {
   })
 }
 
-/** Resolve a cwd for an agent without throwing if services are unavailable. */
-async function agentCwd(ctx, agent) {
-  try {
-    const wd = ctx.workingDirectory
-    if (wd?.get && agent?.session) return wd.get(agent.session) || agent.session.header?.cwd || ''
-  } catch {
-    // fall through
-  }
-  try {
-    return agent?.session?.header?.cwd || ''
-  } catch {
-    return ''
-  }
-}
-
-// REQUIRED: without these injects, ctx.get on the services fails at activation.
-export const inject = ['systemPrompt', 'tools', 'commands', 'webServer', 'workingDirectory']
-
 export function apply(ctx) {
   const disposers = []
   const store = new StandardsStore(resolveHome())
   store.logger = ctx.logger
-  store.ctx = ctx
-  // Load state eagerly so per-agent memory indexes are ready for the first turn.
-  void store.ensure().catch(() => {})
-
   const track = (dispose) => {
     if (typeof dispose === 'function') disposers.push(dispose)
   }
 
-  // ---- System prompt: teach the Agent the save/recall contract -------------
+  // Eager-load so the first turn's memory index is populated.
+  void store.ensure().catch(() => {})
+
+  // ---- System prompt: the save/recall contract ----------------------------
   track(ctx.systemPrompt.section({
     name: 'dsh-user-standards:guidance',
     order: 200,
@@ -717,101 +148,188 @@ export function apply(ctx) {
       '有两条长期信息通道，请严格区分：',
       '- 规则（强约束，始终注入）：`user_standards_save` 把用户明确要求“写入配置/规则/以后都/强制”的内容保存为规则。',
       '  scope=user 写入用户全局 AGENTS.md（对所有项目生效）；scope=project 写入当前项目 AGENTS.md（仅该项目生效）。',
-      '- 记忆（软参考，按需检索）：`user_standards_save` 也可在“记住 X / remember”时保存为记忆（默认）；',
-      '  scope=user 全局、scope=project 当前项目。记忆的轻量索引会自动出现在上下文中，完整内容用 `user_standards_recall` 查询。',
+      '- 记忆（软参考，按需检索）：`user_standards_save` 在“记住 X / remember”时保存为记忆（默认）；',
+      '  记忆的轻量索引会自动出现在上下文中，完整内容用 `user_standards_recall` 查询。',
       '',
       '触发规则：',
-      '- 用户明确要求“记住 X”→ 默认保存到记忆（除非用户同时说了“规则/配置/以后都/强制”）。',
+      '- 用户明确要求“记住 X”→ 默认保存到记忆（除非同时说了“规则/配置/以后都/强制”）。',
       '- 用户说“写入配置/写进习惯/加入规则/以后都/从现在起/别忘了/always do/from now on”→ 立即保存到规则，无需再次询问。',
-      '- 收到系统的“是否保存”提醒时，若提醒要求先询问用户，必须先征得确认再保存；否则可直接保存。',
+      '- 收到系统提醒时，若提醒要求先询问用户，必须先征得确认再保存；否则可直接保存。',
       '- 保存前检查是否重复（工具会返回 duplicate）；只保存长期适用内容，不存一次性任务细节、密钥或临时路径。',
-      '- 用户可在「设置 → 用户习惯与规则」中查看、修改、删除规则和记忆。',
+      '- 用户可在「设置 → 用户习惯与规则」中查看、修改、删除规则和记忆，并审核候选项。',
     ].join('\n'),
   }))
 
-  // ---- Per-agent dynamic memory index (scoped context) --------------------
-  // Registered on agent.ctx so each agent gets its own index; text is a
-  // function of AssembleContext and reads that agent's current cwd.
+  // ---- Per-agent memory index (dynamic prompt context) --------------------
+  // Registered on agent.ctx so each agent sees its own project's memories.
+  // Memory text is never dumped wholesale: only title + a short excerpt.
   track(ctx.on('agent/created', (payload) => {
+    const agent = payload?.agent
+    if (!agent?.ctx?.systemPrompt) return
+
+    const dispose = agent.ctx.systemPrompt.context({
+      name: 'dsh-user-standards:memory-index',
+      order: 150,
+      interpolate: false,
+      text: (assembleContext) => {
+        const state = store.state
+        if (!state?.memories?.length) return ''
+        const active = agentIdleMemories(state)
+        if (!active.length) return ''
+
+        const target = assembleContext?.agent || agent
+        let cwd = ''
+        try {
+          const wd = ctx.workingDirectory
+          if (wd?.get && target?.session) cwd = wd.get(target.session) || ''
+        } catch {
+          // ignore
+        }
+        if (!cwd) cwd = target?.session?.header?.cwd || ''
+        const root = cwd ? findProjectRootSync(cwd) : ''
+
+        const visible = active.filter((m) => {
+          if (m.scope === 'user') return true
+          return Boolean(root) && samePath(m.projectPath, root)
+        })
+        const max = memoryIndexLimit(state.config)
+        const items = max === 0 ? [] : visible.slice(-max)
+        if (!items.length) return ''
+
+        return [
+          '## 已保存的记忆 / Saved memories (index)',
+          '',
+          '以下是用户让你记住的长期信息（软参考，非强制规则）。与当前任务相关时用 `user_standards_recall` 查询完整内容。',
+          '',
+          ...items.map((m, i) => `${i + 1}. [${m.scope === 'user' ? '用户' : '项目'}记忆] ${m.title || deriveTitle(m.text)}`),
+        ].join('\n')
+      },
+    })
+
+    // Unwind with the agent AND with the plugin.
+    agent.ctx.effect(() => dispose)
+    track(() => {
+      try { dispose() } catch { /* ignore */ }
+    })
+  }))
+
+  // ---- Turn observation: Stage 0 + Stage 1, then Stage 2 ---------------
+  // The gate decides cheaply; the judge (one model call, off the turn) decides
+  // whether anything is worth keeping and files a candidate for review.
+  const turnBuffers = new Map()
+
+  // The Client cannot see which session it is rendering for, so the Host
+  // publishes the most recent top-level session. The review inbox uses it to
+  // show this conversation's candidates first instead of one global pile.
+  const activeSessions = { id: '', cwd: '', at: 0 }
+  const noteActiveSession = (agent) => {
+    try {
+      const id = agent?.session?.id
+      if (!id) return
+      activeSessions.id = id
+      activeSessions.cwd = agent?.session?.header?.cwd || activeSessions.cwd
+      activeSessions.at = Date.now()
+    } catch {
+      // ignore
+    }
+  }
+
+  track(ctx.on('agent/pre-step', async (payload, next) => {
+    // Capture the user's own words for the turn. Waterfall listeners must
+    // return next(), which we always do — observation must never gate a step.
     try {
       const agent = payload?.agent
-      if (!agent?.ctx?.systemPrompt) return
-      const dispose = agent.ctx.systemPrompt.context({
-        name: 'dsh-user-standards:memory-index',
-        order: 150,
-        interpolate: false,
-        text: (assembleContext) => {
-          // Compute synchronously from the in-memory state loaded at startup;
-          // fall back to empty while state is still loading.
-          const state = store.state
-          if (!state || !state.memories?.length) return ''
-          const a = assembleContext?.agent || agent
-          let cwd = ''
-          try {
-            const wd = ctx.workingDirectory
-            if (wd?.get && a?.session) cwd = wd.get(a.session) || a.session.header?.cwd || ''
-          } catch {
-            cwd = a?.session?.header?.cwd || ''
-          }
-          if (!cwd) cwd = a?.session?.header?.cwd || ''
-          const root = cwd ? findProjectRootSync(cwd) : ''
-          const max = Math.max(0, Math.min(200, Number.isFinite(Number(state.config.memoryIndexMax)) ? Number(state.config.memoryIndexMax) : 20))
-          const visible = state.memories.filter((m) => {
-            const scope = normalizeScope(m.scope)
-            if (scope === 'user') return true
-            if (scope === 'project' && root) return samePath(m.projectPath, root) || samePath(m.projectPath, cwd)
-            return false
-          })
-          const items = max === 0 ? [] : visible.slice(-max)
-          if (!items.length) return ''
-          return [
-            '## 已保存的记忆 / Saved memories (index)',
-            '',
-            '以下是用户让你记住的长期信息（软参考，非强制规则）。相关时用 `user_standards_recall` 查询完整内容。',
-            ...items.map((m, i) => `${i + 1}. [${normalizeScope(m.scope) === 'user' ? '用户' : '项目'}记忆] ${m.text}`),
-          ].join('\n')
-        },
-      })
-      // Double disposer: unwind with the agent (scoped effect) AND with the plugin.
-      agent.ctx.effect(() => dispose)
-      track(() => {
-        try { dispose() } catch { /* ignore */ }
-      })
+      const session = agent?.session
+      noteActiveSession(agent)
+      const admission = admitMessage({ session, message: payload?.messages?.[0] })
+      if (admission.ok) {
+        const key = agentKey(agent)
+        const text = messageText(payload?.messages?.[0])
+        const buffer = turnBuffers.get(key) || {}
+        turnBuffers.set(key, { ...buffer, userText: text, turn: payload?.turn })
+      }
     } catch {
-      // Never break agent creation.
+      // never break the loop
+    }
+    return next()
+  }))
+
+  track(ctx.on('agent/turn-stopping', (payload) => {
+    try {
+      const agent = payload?.agent
+      if (!agent) return
+      const key = agentKey(agent)
+
+      // ---- explicit-intent reminders (cheap, unchanged from v2) --------
+      void (async () => {
+        const buffered = turnBuffers.get(key) || {}
+        const userText = buffered.userText || ''
+        const intent = gateTurn({ userText })
+        if (intent.trigger) await remindForIntent(agent, intent, userText, ctx, store)
+      })().catch(() => {})
+
+      // ---- Stage 2: asynchronous semantic judgement -------------------
+      void (async () => {
+        const buffered = turnBuffers.get(key) || {}
+        turnBuffers.delete(key)
+        const state = await store.ensure()
+        if (!state.config.judgeEnabled) return
+
+        const messages = safeDeriveMessages(agent)
+        const turn = summarizeTurn(messages)
+        const userText = buffered.userText || turn.userText
+        if (!userText) return
+
+        const verdict = gateTurn({ userText, assistantText: turn.assistantText, toolCalls: turn.toolCalls })
+        if (!verdict.trigger) return
+        if (state.config.judgeSkipTrivialTurns && verdict.trigger === 'decision_closure') {
+          // Only judge a convergence turn when real work happened.
+          if (!(turn.toolCalls >= 2 && looksLikeConclusion(turn.assistantText))) return
+        }
+
+        const cwd = await agentCwd(ctx, agent)
+        if (!cwd) return
+        const projectRoot = await findProjectRoot(cwd)
+
+        const judged = await scheduleJudge({
+          agent,
+          run: (signal) => judgeTurn({
+            store,
+            llm: ctx.llm,
+            agent,
+            turn: { ...turn, userText, trigger: verdict.trigger },
+            projectPath: cwd,
+            projectRoot,
+            signal,
+          }),
+        })
+        if (!judged?.worthy || !judged.judged) return
+
+        const candidate = makeCandidate(judged.judged, {
+          sessionId: agent?.session?.id || null,
+          cwd,
+          trigger: verdict.trigger,
+        })
+        await store.addCandidate(candidate)
+      })().catch(() => {})
+    } catch {
+      // Never break turn teardown.
     }
   }))
 
-  // ---- Unified save tool: rules + memory ----------------------------------
+  // ---- Tools --------------------------------------------------------------
   track(ctx.tools.register({
     name: 'user_standards_save',
     description: 'Save a durable user rule, project rule, user memory, or project memory. "记住 X" defaults to memory; "写入配置/规则/以后都/强制" saves a rule.',
     parameters: {
       type: 'object',
       properties: {
-        text: {
-          type: 'string',
-          description: 'The content to save, written as a clear standing statement, e.g. "所有回复使用中文".',
-        },
-        layer: {
-          type: 'string',
-          enum: ['rule', 'memory'],
-          description: 'Layer: rule = always-injected hard constraint; memory = soft note retrieved on demand. Defaults from the user request.',
-        },
-        scope: {
-          type: 'string',
-          enum: ['user', 'project'],
-          description: 'Scope: user = all projects (user-global AGENTS.md / global memory); project = current project only. Defaults to user.',
-        },
-        category: {
-          type: 'string',
-          enum: ['user', 'feedback', 'project', 'reference'],
-          description: 'Category for rules: user preference, feedback/correction, project convention, or reference.',
-        },
-        reason: {
-          type: 'string',
-          description: 'Optional short context about why this was saved.',
-        },
+        text: { type: 'string', description: 'The content to save, as a clear standing statement.' },
+        layer: { type: 'string', enum: ['rule', 'memory'], description: 'rule = always-injected hard constraint; memory = soft note retrieved on demand.' },
+        scope: { type: 'string', enum: ['user', 'project'], description: 'user = all projects; project = the current project only.' },
+        category: { type: 'string', enum: RULE_CATEGORIES, description: 'Category for rules.' },
+        kind: { type: 'string', enum: MEMORY_KINDS, description: 'Kind for memories.' },
+        reason: { type: 'string', description: 'Optional short context about why this was saved.' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -821,45 +339,53 @@ export function apply(ctx) {
       render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
     },
     async execute(args, exec) {
-      const input = args || {}
-      const text = String(input.text || '').trim()
+      const input = args && typeof args === 'object' ? args : {}
+      const text = normalizeText(scrubSecrets(input.text))
       if (!text) return '错误：内容为空，未保存。'
-      let scope = normalizeScope(input.scope || 'user')
-      let projectPath = ''
-      if (scope === 'project') {
-        projectPath = await agentCwd(ctx, exec?.agent)
-        if (!projectPath) return '错误：无法确定当前项目路径，无法保存项目级内容；请改用 scope=user。'
+      if (isOnlyRedacted(text)) return '错误：内容只有密钥/令牌等敏感信息，脱敏后无可保存内容，未保存。'
+      if (looksMachineGeneratedForTool(text)) {
+        return '错误：这段内容看起来是系统通知或子代理汇报，不是用户要求保存的内容，已拒绝。请只保存提炼后的用户要求。'
       }
-      const explicitRule = RULE_RE.test(text)
+
+      const scope = input.scope === 'project' ? 'project' : 'user'
+      let projectPath = null
+      if (scope === 'project') {
+        const cwd = await agentCwd(ctx, exec?.agent)
+        projectPath = cwd ? await findProjectRoot(cwd) : null
+        if (!projectPath) return '错误：无法确定当前项目路径，请改用 scope=user。'
+      }
+
+      const state = await store.ensure()
+      const intent = gateTurn({ userText: text }).trigger
       const layer = input.layer === 'rule' || input.layer === 'memory'
         ? input.layer
-        : (explicitRule ? 'rule' : (store.state?.config?.rememberDefault || 'memory'))
-      if (layer === 'rule') {
-        const result = await store.saveRule(text, {
-          category: input.category || 'user', scope, projectPath, reason: input.reason || '', source: 'agent',
-        })
-        if (result.status === 'empty') return '错误：规则内容为空，未保存。'
-        if (result.status === 'duplicate') return `该规则已存在，未重复添加：「${result.rule.text}」`
-        const where = scope === 'project' ? `当前项目（${projectPath}）` : '所有项目'
-        return `已保存为${where}的规则：「${result.rule.text}」。用户可在设置 → 用户习惯与规则中管理。`
-      }
-      const result = await store.saveMemory(text, { scope, projectPath, source: 'agent' })
-      if (result.status === 'empty') return '错误：记忆内容为空，未保存。'
-      if (result.status === 'duplicate') return `该记忆已存在，未重复添加：「${result.memory.text}」`
+        : intent === 'explicit'
+          ? 'rule'
+          : state.config.rememberDefault === 'rule' ? 'rule' : 'memory'
+
+      const result = layer === 'rule'
+        ? await store.saveRule(text, { scope, projectPath, category: input.category, reason: input.reason, source: 'agent' })
+        : await store.saveMemory(text, { scope, projectPath, kind: input.kind, source: 'agent' })
+
       const where = scope === 'project' ? `当前项目（${projectPath}）` : '所有项目'
-      return `已保存为${where}的记忆：「${result.memory.text}」。其索引会在相关上下文中提示你，完整内容可用 user_standards_recall 查询。`
+      if (result.status === 'duplicate') return `该${layer === 'rule' ? '规则' : '记忆'}已存在，未重复添加：「${result.entry.text}」`
+      if (result.status === 'limit') return `已达数量上限（${layer === 'rule' ? LIMITS.ruleCount : LIMITS.memoryCount} 条），请先在设置中清理。`
+      if (result.status !== 'created') return `保存失败：${result.status}`
+      return layer === 'rule'
+        ? `已保存为${where}的规则：「${result.entry.text}」。用户可在设置 → 用户习惯与规则中管理。`
+        : `已保存为${where}的记忆：「${result.entry.text}」。其索引会出现在相关上下文中，完整内容可用 user_standards_recall 查询。`
     },
   }))
 
-  // ---- Recall tool: retrieve full memory notes ----------------------------
   track(ctx.tools.register({
     name: 'user_standards_recall',
-    description: 'Recall full content of saved memories relevant to a query. Use when the memory index hints at information related to the current task.',
+    description: 'Recall full content of saved rules and memories relevant to a query. Use when the memory index hints at information related to the task.',
     parameters: {
       type: 'object',
       properties: {
         query: { type: 'string', description: 'What to recall, e.g. "用户的语言偏好" or "code style".' },
-        limit: { type: 'number', description: 'Max number of memories to return (default 10, max 50).' },
+        layer: { type: 'string', enum: ['any', 'rule', 'memory'], description: 'Restrict to one layer; defaults to any.' },
+        limit: { type: 'number', description: 'Max entries to return (default 8, max 50).' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -869,16 +395,17 @@ export function apply(ctx) {
         type: 'object',
         properties: {
           count: { type: 'number' },
-          memories: {
+          entries: {
             type: 'array',
             items: {
               type: 'object',
               properties: {
                 id: { type: 'string' },
-                text: { type: 'string' },
+                layer: { type: 'string' },
                 scope: { type: 'string' },
-                category: { type: 'string' },
-                createdAt: { type: 'string' },
+                title: { type: 'string' },
+                text: { type: 'string' },
+                tags: { type: 'array', items: { type: 'string' } },
               },
             },
           },
@@ -886,158 +413,222 @@ export function apply(ctx) {
       },
       render: (_args, value) => {
         const v = value || {}
-        const lines = (v.memories || []).map((m) => `- [${m.scope}${m.category ? `/${m.category}` : ''}] ${m.text}`)
-        return [{ type: 'text', text: lines.length ? `找到 ${v.count} 条记忆：\n${lines.join('\n')}` : '没有找到相关记忆。' }]
+        const list = (v.entries || []).map((e) => `- [${e.layer}/${e.scope}] ${e.title}: ${e.text}`)
+        return [{ type: 'text', text: list.length ? `找到 ${v.count} 条：\n${list.join('\n')}` : '没有找到相关内容。' }]
       },
     },
     async execute(args, exec) {
-      const input = args || {}
-      const query = String(input.query || '').trim()
+      const input = args && typeof args === 'object' ? args : {}
+      const query = normalizeText(input.query, 500)
+      const limit = Math.max(1, Math.min(50, Number(input.limit) || 8))
+
+      const state = await store.ensure()
       const cwd = await agentCwd(ctx, exec?.agent)
-      return store.recall(query, cwd, input.limit || 10)
+      const root = cwd ? await findProjectRoot(cwd) : null
+
+      const wantRules = input.layer !== 'memory'
+      const wantMemories = input.layer !== 'rule'
+      const picks = []
+      if (wantRules) picks.push(...rank(query, store.visibleTo(state, 'rule', root), { limit }))
+      if (wantMemories) picks.push(...rank(query, store.visibleTo(state, 'memory', root), { limit }))
+
+      // Touch hit counters so future ranking can favour useful entries.
+      const hitIds = new Set(picks.map((p) => p.id))
+      if (hitIds.size) {
+        void store.mutate((s) => {
+          for (const m of s.memories) {
+            if (!hitIds.has(m.id)) continue
+            m.hitCount = (Number(m.hitCount) || 0) + 1
+            m.lastRecallAt = new Date().toISOString()
+          }
+        }, { touchRules: false }).catch(() => {})
+      }
+
+      const entries = picks.map((e) => ({
+        id: e.id,
+        layer: store.state?.memories?.some((m) => m.id === e.id) ? 'memory' : 'rule',
+        scope: e.scope,
+        title: e.title,
+        text: e.text,
+        tags: e.tags || [],
+      }))
+      return { count: entries.length, entries }
     },
   }))
 
-  // ---- Slash commands ------------------------------------------------------
+  track(ctx.tools.register({
+    name: 'user_standards_review',
+    description: 'List pending save candidates awaiting user review, or approve/reject one. Use when the user asks what is pending or says to save/discard a suggestion.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'approve', 'reject'], description: 'Defaults to list.' },
+        id: { type: 'string', description: 'Candidate id for approve/reject.' },
+        text: { type: 'string', description: 'Optional replacement statement when approving.' },
+        layer: { type: 'string', enum: ['rule', 'memory'], description: 'Optional layer override when approving.' },
+        scope: { type: 'string', enum: ['user', 'project'], description: 'Optional scope override when approving.' },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
+    },
+    async execute(args, exec) {
+      const input = args && typeof args === 'object' ? args : {}
+      const action = input.action || 'list'
+      const state = await store.ensure()
+
+      if (action === 'list') {
+        const pending = state.candidates.filter((c) => c.status === 'pending')
+        if (!pending.length) return '当前没有待审核的候选项。'
+        return `待审核 ${pending.length} 项：\n${pending.map((c) => `- ${c.id} [${c.layer}/${c.scope}] ${c.title} :: ${c.statement}（${c.rationale || '无理由'}）`).join('\n')}`
+      }
+
+      const id = normalizeText(input.id, 120)
+      if (!id) return '错误：需要提供候选项 id。'
+      if (action === 'reject') {
+        const res = await store.resolveCandidate(id, 'rejected')
+        return res.status === 'not-found' ? '未找到该候选项。' : '已忽略该候选项。'
+      }
+
+      const overrideScope = input.scope === 'project' ? 'project' : input.scope === 'user' ? 'user' : undefined
+      let projectPath
+      if (overrideScope === 'project') {
+        const cwd = await agentCwd(ctx, exec?.agent)
+        projectPath = cwd ? await findProjectRoot(cwd) : null
+        if (!projectPath) return '错误：无法确定当前项目路径，请改用 scope=user。'
+      }
+      const res = await store.applyCandidate(id, {
+        text: input.text,
+        layer: input.layer,
+        scope: overrideScope,
+        projectPath,
+      })
+      if (res.status === 'not-found') return '未找到该候选项。'
+      return `已保存为${res.entry?.scope === 'project' ? '当前项目' : '全局'}${input.layer === 'memory' ? '记忆' : '条目'}：「${res.entry?.text || ''}」`
+    },
+  }))
+
+  // ---- Commands -----------------------------------------------------------
   try {
     track(ctx.commands.register({
       name: 'habit-save',
-      description: 'Save text as a rule (default) or memory. Use /habit-save --memory to save as memory.',
-      input: { hint: '内容，例如：所有回复使用中文（加 --memory 存为记忆）' },
+      description: 'Save text as a rule (default) or memory. Prefix with --memory to save as a memory.',
+      input: { hint: '内容，例如：所有回复使用中文（--memory 存为记忆）' },
       async handler(invocation) {
         let raw = String(invocation?.rawInput || '').trim()
         let layer = 'rule'
         if (raw.startsWith('--memory')) { layer = 'memory'; raw = raw.slice('--memory'.length).trim() }
         else if (raw.startsWith('--rule')) { layer = 'rule'; raw = raw.slice('--rule'.length).trim() }
-        if (!raw) return { kind: 'error', text: '请在命令后输入要保存的内容。' }
+        const text = normalizeText(scrubSecrets(raw))
+        if (!text) return { kind: 'error', text: '请在命令后输入要保存的内容。' }
+        if (isOnlyRedacted(text)) return { kind: 'error', text: '内容只有密钥/令牌等敏感信息，未保存。' }
         const result = layer === 'memory'
-          ? await store.saveMemory(raw, { source: 'command' })
-          : await store.saveRule(raw, { source: 'command' })
-        if (result.status === 'duplicate') return { kind: 'success', text: `已存在，未重复添加：「${raw}」` }
-        return { kind: 'success', text: `已保存${layer === 'memory' ? '记忆' : '全局规则'}：「${raw}」。` }
+          ? await store.saveMemory(text, { source: 'command' })
+          : await store.saveRule(text, { source: 'command' })
+        if (result.status === 'duplicate') return { kind: 'success', text: `已存在，未重复添加：「${text}」` }
+        if (result.status !== 'created') return { kind: 'error', text: `保存失败：${result.status}` }
+        return { kind: 'success', text: `已保存${layer === 'memory' ? '记忆' : '全局规则'}：「${text}」。` }
       },
     }))
+
     track(ctx.commands.register({
       name: 'habit-list',
-      description: 'List all saved rules and memories.',
+      description: 'List saved rules, memories and pending candidates.',
       async handler() {
         const state = await store.publicState()
         const parts = []
-        if (state.rules.length) parts.push(`规则（${state.rules.length}）：\n${state.rules.map((r, i) => `${i + 1}. [${r.scope}/${r.category}] ${r.text}`).join('\n')}`)
-        if (state.memories.length) parts.push(`记忆（${state.memories.length}）：\n${state.memories.map((m, i) => `${i + 1}. [${m.scope}] ${m.text}`).join('\n')}`)
+        const activeRules = state.rules.filter((r) => r.status === 'active')
+        const activeMemories = state.memories.filter((m) => m.status === 'active')
+        if (activeRules.length) {
+          parts.push(`规则（${activeRules.length}）：\n${activeRules.map((r, i) => `${i + 1}. [${r.scope}/${r.category}] ${r.text}`).join('\n')}`)
+        }
+        if (activeMemories.length) {
+          parts.push(`记忆（${activeMemories.length}）：\n${activeMemories.map((m, i) => `${i + 1}. [${m.scope}] ${m.title}`).join('\n')}`)
+        }
+        if (state.stats.pendingCandidates) parts.push(`待审核候选：${state.stats.pendingCandidates} 项（在设置页审核）`)
         return { kind: 'success', text: parts.length ? parts.join('\n\n') : '当前没有已保存的规则或记忆。' }
+      },
+    }))
+
+    track(ctx.commands.register({
+      name: 'habit-review',
+      description: 'Show pending save candidates awaiting review.',
+      async handler() {
+        const state = await store.ensure()
+        const pending = state.candidates.filter((c) => c.status === 'pending')
+        if (!pending.length) return { kind: 'success', text: '当前没有待审核的候选项。' }
+        return {
+          kind: 'success',
+          text: `待审核 ${pending.length} 项：\n${pending.map((c) => `- [${c.layer}/${c.scope}] ${c.title} :: ${c.statement}`).join('\n')}`,
+        }
       },
     }))
   } catch (err) {
     ctx.logger?.warn?.(`[user-standards] command registration skipped: ${err?.message || err}`)
   }
 
-  // ---- Conservative nudges ------------------------------------------------
-  const isOurMessage = (message) => {
-    try {
-      return message?.source?.kind === 'dsh-user-standards'
-    } catch {
-      return false
-    }
-  }
-
-  track(ctx.on('agent/inbox/inserted', (payload) => {
-    try {
-      const message = payload?.message
-      if (!message || isOurMessage(message)) return
-      const text = textFromMessage(message)
-      if (!text) return
-      const agent = payload?.agent
-      void (async () => {
-        const cwd = await agentCwd(ctx, agent)
-        await store.recordObservation(text, message?.source?.kind, cwd)
-      })().catch(() => {})
-    } catch {
-      // Never let a reminder break the agent loop.
-    }
-  }))
-
-  track(ctx.on('agent/turn-stopping', (payload) => {
-    try {
-      const agent = payload?.agent
-      if (!agent) return
-      void (async () => {
-        const suggestion = await store.getSuggestion()
-        if (!suggestion) return
-        const state = await store.ensure()
-        const confirm = state.config.confirmOnNudge
-        const targetLabel = suggestion.target === 'rule' ? '规则' : '记忆'
-        const toolName = 'user_standards_save'
-        const layerArg = suggestion.target === 'rule' ? 'rule' : 'memory'
-        let reminder
-        if (suggestion.explicit) {
-          reminder = `用户刚才明确要求${suggestion.target === 'rule' ? '把某条要求写入配置/规则' : '记住某些内容'}：「${suggestion.text}」。${
-            confirm
-              ? '请先询问用户是否保存；用户确认后再调用 user_standards_save 工具（layer="%s", scope="%s"）保存。'.replace('%s', layerArg).replace('%s', suggestion.scope)
-              : `请调用 ${toolName} 工具（layer="${layerArg}", scope="${suggestion.scope}"）把它保存为${targetLabel}，并简要告知用户。`
-          }`
-        } else {
-          reminder = `检测到用户多次纠正同一类要求（已出现 ${suggestion.count} 次）：「${suggestion.text}」。这可能是一条值得记住的长期信息（默认建议记为记忆）。${
-            confirm
-              ? `请先询问用户是否保存为${targetLabel}；用户确认后再调用 ${toolName} 工具（layer="${layerArg}"）保存。`
-              : `若判断它长期适用，请调用 ${toolName} 工具（layer="${layerArg}"）保存为${targetLabel}，并简要告知用户。`
-          }`
-        }
-        const message = {
-          id: `us-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`,
-          role: 'user',
-          content: [{ type: 'text', text: reminder }],
-          source: { kind: 'dsh-user-standards' },
-        }
-        try {
-          agent.inject(message)
-        } catch {
-          // inject is best-effort; the settings UI and tools remain available.
-        }
-        await store.markAgentNotified(suggestion.key)
-      })().catch(() => {})
-    } catch {
-      // Never break turn teardown.
-    }
-  }))
-
-  // ---- HTTP bridge for the Client settings page ---------------------------
-  const webInject = ctx.inject(['webServer'], (injected) => {
+  // ---- HTTP bridge for the Client ----------------------------------------
+  track(ctx.inject(['webServer'], (injected) => {
     const webServer = injected.webServer
     if (!webServer?.register) return () => {}
+
     const routes = []
+    // One projection for both routes: the Client replaces its whole state from
+    // the update response, so the enriched shape (decorated candidates, active
+    // session, project list) must be identical on both paths — otherwise every
+    // action would blank the review list it was just used from.
+    const projectState = async (sessionId) => {
+      const state = await store.publicState()
+      const allPending = state.candidates
+        .filter((c) => c.status === 'pending')
+        .map((c) => decorateCandidate(c, state))
+      const mine = allPending.filter((c) => !sessionId || !c.sessionId || c.sessionId === sessionId)
+      return {
+        ...state,
+        pendingCandidates: mine,
+        pendingAll: allPending,
+        activeSession: { id: activeSessions.id || null, cwd: activeSessions.cwd || null },
+      }
+    }
+
     routes.push(webServer.register({
       kind: 'exact',
       path: '/dsh-user-standards/state',
-      resource: async () => json(await store.publicState()),
+      resource: async (req) => {
+        const url = new URL(req?.url || '/', 'http://localhost')
+        // `?all=1` is for the settings page, which must be able to reach
+        // candidates filed by any session; the turn-tail card always wants
+        // only the current one.
+        const all = url.searchParams.get('all') === '1'
+        const sessionId = all ? '' : (url.searchParams.get('sessionId') || activeSessions.id || '')
+        return json(await projectState(sessionId))
+      },
     }))
-    routes.push(webServer.register({
-      kind: 'exact',
-      path: '/dsh-user-standards/suggestion',
-      resource: async () => json({ suggestion: await store.getSuggestion() }),
-    }))
+
     routes.push(webServer.register({
       kind: 'exact',
       path: '/dsh-user-standards/update',
       handler: async (req, res) => {
         try {
-          const raw = await readRequestBody(req)
-          const body = JSON.parse(raw || '{}')
-          const result = await store.applyUpdate(body)
-          const state = await store.publicState()
-          nodeJson(res, 200, { ok: true, result, state })
+          const body = JSON.parse((await readRequestBody(req)) || '{}')
+          const result = await handleClientAction({ body, store })
+          const sessionId = body?.all ? '' : (body?.sessionId || activeSessions.id || '')
+          nodeJson(res, 200, { ok: true, result, state: await projectState(sessionId) })
         } catch (err) {
           nodeJson(res, 400, { ok: false, error: err?.message || String(err) })
         }
       },
     }))
+
     return () => {
       for (const dispose of routes) {
         try { dispose() } catch { /* ignore */ }
       }
     }
-  })
-  track(webInject)
+  }))
 
   return () => {
     for (const dispose of disposers.splice(0)) {
@@ -1045,3 +636,185 @@ export function apply(ctx) {
     }
   }
 }
+
+// ---- section helpers -------------------------------------------------------
+
+function agentKey(agent) {
+  try {
+    return agent?.id || agent?.session?.id || 'anonymous'
+  } catch {
+    return 'anonymous'
+  }
+}
+
+function safeDeriveMessages(agent) {
+  try {
+    const messages = agent?.session?.deriveMessages?.()
+    return Array.isArray(messages) ? messages : []
+  } catch {
+    return []
+  }
+}
+
+/** Active memories, tolerating a partially loaded store. */
+function agentIdleMemories(state) {
+  return (Array.isArray(state?.memories) ? state.memories : []).filter((m) => m?.status === 'active')
+}
+
+function memoryIndexLimit(config) {
+  const n = Number(config?.memoryIndexMax)
+  if (!Number.isFinite(n)) return 20
+  return Math.max(0, Math.min(200, Math.floor(n)))
+}
+
+function looksLikeConclusion(text) {
+  const s = String(text || '')
+  return s.length >= 80 && /[。！？\n]/.test(s)
+}
+
+/** Tool-layer guard: reject content that is obviously not a user instruction. */
+function looksMachineGeneratedForTool(text) {
+  const s = String(text || '').trim()
+  if (/^<system-reminder\b/i.test(s)) return true
+  if (/^(background|subagent)\b.*\b(finished|completed|closing message)/i.test(s)) return true
+  if (/^its closing message:/im.test(s)) return true
+  if (/^\[?(model changed|memsearch)\]?/i.test(s)) return true
+  return false
+}
+
+async function remindForIntent(agent, intent, userText, ctx, store) {
+  const state = await store.ensure()
+  if (!state.config.nudgesEnabled && intent.trigger !== 'explicit') return
+
+  const candidate = buildSuggestion(intent, userText, state)
+  if (!candidate) return
+
+  const confirm = state.config.confirmOnNudge
+  const layerHint = candidate.layer === 'rule' ? 'rule' : 'memory'
+  const text = confirm
+    ? `用户刚才的要求可能需要长期保存：「${candidate.text}」。请先询问用户是否保存为${candidate.layer === 'rule' ? '规则' : '记忆'}；确认后再调用 user_standards_save 工具（layer="${layerHint}"）。`
+    : `用户刚才的要求可能需要长期保存：「${candidate.text}」。请调用 user_standards_save 工具（layer="${layerHint}"）保存，并简要告知用户。`
+
+  try {
+    agent.inject({
+      id: `us-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`,
+      role: 'user',
+      content: [{ type: 'text', text }],
+      source: { kind: OUR_SOURCE },
+    })
+  } catch {
+    // best-effort
+  }
+}
+
+function buildSuggestion(intent, userText, state) {
+  const text = normalizeText(scrubSecrets(stripRememberCue(userText)), LIMITS.statement)
+  if (!text) return null
+  if (intent.trigger === 'explicit') {
+    const isRule = intent.intent === 'explicit-rule' || classifyIsRule(userText)
+    return { text, layer: isRule ? 'rule' : (state.config.rememberDefault === 'rule' ? 'rule' : 'memory') }
+  }
+  if (intent.trigger === 'correction') {
+    return { text, layer: 'memory' }
+  }
+  return null
+}
+
+function classifyIsRule(text) {
+  return /写入配置|写进配置|写入规则|写进规则|加入规则|全局规则|以后都|从现在起|从今以后|永久|始终|一律|强制|always do|from now on|save (this )?as a rule/i.test(String(text || ''))
+}
+
+/** Drop the "记住：" style cue so the suggestion reads as a statement. */
+function stripRememberCue(text) {
+  return String(text || '')
+    .replace(/^[\s\S]*?(?:请?记住|牢记|记得|remember(?:\s+that)?|keep in mind)\s*[：:]\s*/i, '')
+    .replace(/^[\s\S]*?(?:请?记住|牢记|记得|remember(?:\s+that)?|keep in mind)[，,]\s*/i, '')
+    .trim()
+}
+
+// ---- client actions --------------------------------------------------------
+
+/**
+ * Attach what the review card needs to render a decision: the statement, why
+ * the judge proposed it, and — for update/supersede — the text it would replace
+ * so the user can compare before confirming.
+ */
+function decorateCandidate(candidate, state) {
+  const layer = candidate.layer === 'rule' ? 'rule' : 'memory'
+  const pool = layer === 'rule' ? (state?.rules || []) : (state?.memories || [])
+  const target = candidate.targetId ? pool.find((e) => e.id === candidate.targetId) : null
+  return {
+    ...candidate,
+    layer,
+    scope: candidate.scope === 'project' ? 'project' : 'user',
+    targetText: target?.text || null,
+    targetTitle: target?.title || null,
+    targetMissing: Boolean(candidate.targetId) && !target,
+  }
+}
+
+async function handleClientAction({ body, store }) {
+  const action = body?.action
+  const layer = body?.layer === 'memory' ? 'memory' : 'rule'
+
+  switch (action) {
+    case 'add': {
+      const text = normalizeText(scrubSecrets(body.text))
+      if (!text) return { status: 'empty' }
+      if (isOnlyRedacted(text)) return { status: 'secret-only' }
+      const scope = body.scope === 'project' ? 'project' : 'user'
+      // The settings page is global: project scope needs an explicit path.
+      const projectPath = scope === 'project' ? normalizeText(body.projectPath, 500) : null
+      if (scope === 'project' && !projectPath) return { status: 'no-project' }
+      return layer === 'rule'
+        ? store.saveRule(text, { scope, projectPath, category: body.category, source: 'settings' })
+        : store.saveMemory(text, { scope, projectPath, kind: body.kind, source: 'settings' })
+    }
+    case 'update': {
+      if (body.status) return store.mutate(() => ({ status: 'noop' }))
+      return layer === 'rule'
+        ? store.updateRule(body.id, body.text != null ? { text: body.text, title: body.title } : body.patch)
+        : store.updateMemory(body.id, body.text != null ? { text: body.text, title: body.title } : body.patch)
+    }
+    case 'remove':
+      return layer === 'rule' ? store.removeRule(body.id) : store.removeMemory(body.id)
+    case 'archive':
+      return store.archive(layer, body.id)
+    case 'restore':
+      return layer === 'rule'
+        ? store.updateRule(body.id, { status: 'active' })
+        : store.updateMemory(body.id, { status: 'active' })
+    case 'promote':
+      return store.promote(layer, body.id, body.targetLayer)
+    case 'supersede':
+      return store.supersede(layer, body.id, body.successorId)
+    case 'config':
+      return store.updateConfig(body.patch)
+    case 'approve': {
+      const scope = body.scope === 'project' ? 'project' : body.scope === 'user' ? 'user' : undefined
+      return store.applyCandidate(body.id, {
+        text: body.text,
+        layer: body.layer,
+        scope,
+        projectPath: body.projectPath,
+      })
+    }
+    case 'reject':
+      return store.resolveCandidate(body.id, 'rejected')
+    case 'recall': {
+      const state = await store.ensure()
+      const cwd = normalizeText(body.cwd, 500)
+      const root = cwd ? await findProjectRoot(cwd) : null
+      const picks = [
+        ...rank(body.query || '', store.visibleTo(state, 'rule', root), { limit: 6 }),
+        ...rank(body.query || '', store.visibleTo(state, 'memory', root), { limit: 6 }),
+      ]
+      return { status: 'ok', entries: picks }
+    }
+    default:
+      return { status: 'unknown-action' }
+  }
+}
+
+/** Exported for tests: the shipped default state shape. */
+export const DEFAULT_STATE = defaultState

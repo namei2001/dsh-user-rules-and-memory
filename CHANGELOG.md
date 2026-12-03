@@ -3,8 +3,83 @@
 All notable changes to this bundle are documented here.
 
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-This project does not yet follow Semantic Versioning strictly; `2.0.0` marks the
-rules + memory architecture change.
+This project does not yet follow Semantic Versioning strictly; `3.0.0` marks the
+purified-capture + semantic-judge + review-gate architecture change.
+
+## [3.0.0] — 2026-12-03
+
+### Added
+- **Stage 0 purification** (`src/gate.js`): only top-level human turns are
+  considered. Rejects `session.header.origin === 'subagent'`,
+  `delegationDepth > 0`, any `source.kind !== 'user'`, non-chat `source.form`
+  (instructions/catalog/snapshot/notice/recall), baseline messages, and
+  machine-generated text — by source metadata, not by regex blacklists. Secrets
+  (`sk-`, `Bearer`, JWTs, long hex/base64 blobs, `password=…`) are scrubbed before
+  anything is stored, and log-only secrets are refused outright.
+- **Stage 2 semantic judge** (`src/judge.js`): after a turn closes, the trimmed
+  turn context plus the already-related rules/memories go to `ctx.llm`, which
+  returns a structured verdict — worth keeping or not, action
+  `create`/`update`/`supersede`/`skip`, target id, layer, scope, title,
+  statement, tags, confidence, rationale. Nothing is written to the store by the
+  judge; the verdict only files a **candidate**. Runs from
+  `agent.runMaintenance()` so it never blocks or wakes a turn, and degrades to a
+  logged skip on any failure.
+- **Judge model strategy**: defaults to scheme A (the session's own model at the
+  lowest reasoning effort with a capped output); `judgeProvider`/`judgeModel`
+  configure an optional dedicated model (scheme B). Empty or blank values fall
+  back to A, so an unconfigured dedicated model never stalls the pipeline.
+- **Candidate lifecycle** (`version: 3` state): `status` transitions
+  `pending` → `applied`/`rejected`, per-session inbox, backlog cap, and the judge
+  log shipping the last 40 verdicts for debugging.
+- **Lifecycle + association fields** on rules and memories: `status`
+  (`active`|`superseded`|`archived`), `supersedes`, `title`, `tags`, `entities`,
+  `hits`, `lastRecallAt`, `source`, `evidence`.
+- **Recall engine** (`src/recall.js`): CJK bigram + Latin word tokenization with
+  weighted fields (title > tags/entities > statement), coverage scoring,
+  recency and usage boosts. Inactive entries are excluded unless asked for.
+- **Review gate UI**: a third "Pending" tab plus an in-chat review card showing
+  the rationale, the editable distilled statement, layer/scope switching, a
+  project picker, and a red/green before/after comparison when the candidate
+  would supersede or update an existing entry.
+- `user_standards_review` tool, `/habit-review` command, and archive/promote/
+  supersede actions on the HTTP bridge.
+- Unit tests (`tests/`) and an offline eval set covering positives, corrections,
+  pitfall lessons, one-off-task negatives, and subagent negatives.
+
+### Changed
+- `AGENTS.md` projection now writes **only `status === 'active'` rules**, and
+  re-renders a file only when its rule signature actually changed — memory
+  writes no longer touch any `AGENTS.md`.
+- The memory index injected per agent is a list of **titles only**; long text is
+  never pasted into the prompt and is fetched with `user_standards_recall`.
+- Duplicate detection compares a normalized statement key instead of a 120-char
+  prefix, so whitespace and trailing punctuation no longer create twins.
+- Both HTTP routes now return the same enriched projection (decorated
+  candidates, active session, project list), so a Client action cannot blank the
+  review list it was used from.
+- The settings page now reviews **all sessions** (`?all=1`) while the in-chat
+  card stays session-scoped, and it refreshes itself every 15s and on window
+  focus. Archived entries can be restored, deleting asks for confirmation, and
+  the judge panel gained a `judgeSkipTrivialTurns` toggle. A half-typed config
+  draft is no longer overwritten by an unrelated write, and every action maps
+  its result status to a truthful message instead of assuming success.
+
+### Fixed
+- **Cross-project bleed**: the `AGENTS.md` renderer ignored the project path, so
+  every project received every project's rules.
+- **Subagent contamination**: a subagent's closing report could be saved as a
+  global rule; the inbox listener never inspected the message source.
+- **No conflict handling**: contradicting memories coexisted forever; the judge
+  now proposes `supersede`, and the store links both directions.
+- **Broken repeat detection**: every observation had `count: 1`, so the
+  threshold could never fire; the counter now increments per real human turn.
+- **Global nudge pool**: suggestions were shared across projects; candidates are
+  now filtered by session and by project root.
+- Startup reconciliation (`boot()`): a migrated or drifted store re-renders its
+  managed blocks at load instead of waiting for the next write.
+- An empty store no longer creates placeholder `AGENTS.md` files.
+- `healthcheck.mjs` used a hardcoded port (`61098`) and asserted
+  `version === 2`; it now reads `DSH_WEB_URL` and accepts `version >= 3`.
 
 ## [2.0.0] — 2026-11-18
 

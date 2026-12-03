@@ -1,22 +1,25 @@
 /**
- * @local/dsh-user-standards — Client half (v2: rules + memory, user/project scope)
+ * @local/dsh-user-standards — Client half (v3).
  *
- * - Settings page (settings.section): two tabs — Rules (rules injected via
- *   AGENTS.md) and Memories (soft notes retrieved on demand). Each entry has
- *   a user/project scope. Config panel for nudge thresholds and defaults.
- * - Turn-tail nudge chip (conversation.chat.turnTail): shows the pending save
- *   suggestion; one click saves it to the correct layer.
+ * Three surfaces:
+ * - Settings page, three tabs: 规则 (always-injected) / 记忆 (retrieved on
+ *   demand) / 待审核 (candidates the semantic judge filed, with the reason,
+ *   the statement it would replace, and editable layer/scope before saving).
+ *   The settings page lists candidates from every session.
+ * - Turn-tail card: the newest pending candidate for the CURRENT session, so
+ *   the user can approve or dismiss it right where the turn ended.
  *
- * All data flows through the same-origin HTTP bridge exposed by index.js.
+ * Everything reads and writes the same-origin bridge in index.js. No Harness
+ * client package is imported and only --dsw-alias-* theme tokens are used, so
+ * the UI follows the host theme instead of hardcoding a palette.
  */
 window.__ModuleLoader__.load({
   id: '@local/dsh-user-standards',
   factory(require) {
     const React = require('react')
-    const { useState, useEffect, useCallback } = React
+    const { useState, useEffect, useCallback, useMemo } = React
     const h = React.createElement
 
-    // Inject our small button style once (themes flow through alias tokens).
     if (typeof document !== 'undefined' && !document.getElementById('dsus-style')) {
       const style = document.createElement('style')
       style.id = 'dsus-style'
@@ -28,40 +31,59 @@ window.__ModuleLoader__.load({
         '.dsus-btn.ghost:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-label-secondary,#9aa0a6) 12%,transparent)}',
         '.dsus-btn.danger{border-color:var(--dsw-alias-state-error-primary,#ff6b6b);color:var(--dsw-alias-state-error-primary,#ff6b6b)}',
         '.dsus-card{background:var(--dsw-alias-bg-layer-1,rgba(255,255,255,.04));border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.12));border-radius:14px;padding:16px;margin-bottom:16px}',
-        '.dsus-field{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.12));background:var(--dsw-alias-bg-layer-2,rgba(255,255,255,.06));color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;font-family:inherit;boxSizing:border-box;resize:vertical;outline:none}',
+        '.dsus-field{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.12));background:var(--dsw-alias-bg-layer-2,rgba(255,255,255,.06));color:var(--dsw-alias-label-primary,#e6e6e6);font-size:13px;font-family:inherit;box-sizing:border-box;resize:vertical;outline:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}',
+        'textarea.dsus-field{min-height:56px;max-height:220px;overflow-y:auto;resize:vertical}',
         '.dsus-field:focus{border-color:var(--dsw-alias-brand-primary,#4c8bf5)}',
         '.dsus-field.small{width:auto;padding:6px 10px;font-size:12px;border-radius:9px}',
         '.dsus-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 10px;border-radius:999px;font-size:11px;line-height:1.6;background:color-mix(in srgb,var(--dsw-alias-label-secondary,#9aa0a6) 14%,transparent);color:var(--dsw-alias-label-secondary,#9aa0a6);white-space:nowrap}',
         '.dsus-pill.brand{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4c8bf5) 20%,transparent);color:var(--dsw-alias-brand-primary,#4c8bf5)}',
+        '.dsus-pill.ok{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 18%,transparent);color:var(--dsw-alias-state-success-primary,#3fb950)}',
+        '.dsus-pill.warn{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#ff6b6b) 16%,transparent);color:var(--dsw-alias-state-error-primary,#ff6b6b)}',
+        '.dsus-pill.muted{background:color-mix(in srgb,var(--dsw-alias-label-tertiary,#86868b) 16%,transparent);color:var(--dsw-alias-label-tertiary,#86868b)}',
+        '.dsus-pill.danger{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#ff6b6b) 16%,transparent);color:var(--dsw-alias-state-error-primary,#ff6b6b)}',
         '.dsus-tab{padding:6px 16px;border-radius:999px;font-size:12px;cursor:pointer;font-family:inherit;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary,#9aa0a6);transition:background .15s,border-color .15s}',
         '.dsus-tab:hover{background:color-mix(in srgb,var(--dsw-alias-label-secondary,#9aa0a6) 10%,transparent)}',
         '.dsus-tab.active{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4c8bf5) 18%,transparent);border-color:var(--dsw-alias-brand-primary,#4c8bf5);color:var(--dsw-alias-label-primary,#e6e6e6)}',
         '.dsus-empty{border:1px dashed var(--dsw-alias-border-l2,rgba(255,255,255,.18));border-radius:14px;padding:18px;text-align:center;color:var(--dsw-alias-label-secondary,#9aa0a6);font-size:12px;line-height:1.6;margin-bottom:16px}',
         '.dsus-entry{background:var(--dsw-alias-bg-layer-1,rgba(255,255,255,.04));border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.12));border-radius:12px;padding:12px 14px;margin-bottom:10px}',
+        '.dsus-entry.cand{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4c8bf5) 45%,transparent)}',
         '.dsus-entry-foot{display:flex;align-items:center;gap:12px;margin-top:10px;padding-top:9px;border-top:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.08));font-size:11px;flex-wrap:wrap}',
+        '.dsus-cmp{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}',
+        '.dsus-cmp>div{padding:9px 11px;border-radius:10px;font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}',
+        '.dsus-cmp .old{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#ff6b6b) 10%,transparent);color:var(--dsw-alias-label-secondary,#9aa0a6)}',
+        '.dsus-cmp .new{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#3fb950) 10%,transparent);color:var(--dsw-alias-label-primary,#e6e6e6)}',
+        '.dsus-cmp-label{font-size:10px;letter-spacing:.4px;text-transform:uppercase;opacity:.7;margin-bottom:4px;display:block}',
+        '.dsus-why{margin:8px 0 0;padding:9px 11px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-label-secondary,#9aa0a6) 9%,transparent);font-size:11px;line-height:1.6;color:var(--dsw-alias-label-secondary,#9aa0a6);overflow-wrap:anywhere}',
         '.dsus-link{appearance:none;border:0;background:transparent;color:var(--dsw-alias-brand-primary,#4c8bf5);font-size:11px;cursor:pointer;font-family:inherit;padding:0}',
         '.dsus-link.muted{color:var(--dsw-alias-label-secondary,#9aa0a6)}',
+        '.dsus-link.danger{color:var(--dsw-alias-state-error-primary,#ff6b6b)}',
+        '.dsus-field.small{max-width:100%;text-overflow:ellipsis}',
+        '.dsus-toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);padding:8px 16px;border-radius:20px;font-size:12px;z-index:9999;max-width:80vw;text-align:center}',
+        '.dsus-toast.ok{background:var(--dsw-alias-state-success-primary,#3fb950);color:var(--dsw-alias-bg-base,#0a0e13)}',
+        '.dsus-toast.err{background:var(--dsw-alias-state-error-primary,#ff6b6b);color:#fff}',
         '.dsus-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;font-size:12px;color:var(--dsw-alias-label-secondary,#9aa0a6)}',
         '.dsus-checkbox{accent-color:var(--dsw-alias-brand-primary,#4c8bf5);width:15px;height:15px;cursor:pointer}',
+        '.dsus-hint{font-size:11px;color:var(--dsw-alias-label-secondary,#9aa0a6);margin:2px 0 6px;line-height:1.55}',
       ].join('\n')
       document.head.appendChild(style)
     }
 
     const STATE_URL = '/dsh-user-standards/state'
-    const SUGGESTION_URL = '/dsh-user-standards/suggestion'
     const UPDATE_URL = '/dsh-user-standards/update'
 
     const DICTS = {
       zh: {
         nav: '用户习惯与规则',
         title: '用户习惯与规则',
-        subtitle: '规则（强约束，始终注入）与记忆（软参考，按需检索）；均可设为全局或仅当前项目。',
+        subtitle: '规则（强约束，始终注入）与记忆（软参考，按需检索）；均可设为全局或仅当前项目。系统会判断哪些内容值得长期保存，先交你审核。',
         loadFailed: '加载失败',
         retry: '重试',
         tabRules: '规则',
         tabMemories: '记忆',
-        noRules: '还没有规则。规则是每次会话都会注入的强约束；你可以在下方添加。',
-        noMemories: '还没有记忆。记忆是“记住 X”的软信息，索引会出现在上下文，完整内容按需查询。',
+        tabPending: '待审核',
+        noRules: '还没有规则。规则会在每次会话中注入；你可以在下方添加，或让 Agent 在会话中保存。',
+        noMemories: '还没有记忆。记忆是“记住 X”这类软信息，只有索引进入上下文，完整内容按需查询。',
+        noPending: '没有待审核的内容。当你说“记住 X”、纠正我，或一轮实质工作收敛出结论时，系统会把值得长期保存的内容放到这里等你确认。',
         addRuleTitle: '添加规则',
         addMemoryTitle: '添加记忆',
         addPlaceholder: '例如：所有回复使用中文，代码注释用英文',
@@ -71,14 +93,18 @@ window.__ModuleLoader__.load({
         categories: { user: '用户偏好', feedback: '纠正与反馈', project: '项目约定', reference: '参考资料' },
         scope: '作用域',
         scopes: { user: '全局（所有项目）', project: '仅当前项目' },
+        layer: '存为',
+        layers: { rule: '规则（始终注入）', memory: '记忆（按需检索）' },
         edit: '编辑',
         remove: '删除',
+        archive: '归档',
+        promote: '转存规则',
         cancel: '取消',
         confirm: '保存修改',
         source: '来源',
-        sources: { manual: '手动', settings: '设置页', agent: 'Agent', command: '命令' },
+        sources: { manual: '手动', settings: '设置页', agent: 'Agent', command: '命令', 'review-approved': '审核通过', promoted: '转存' },
         memoryHint: '记忆索引最多注入 %s 条；完整内容由 Agent 用 recall 工具查询。',
-        scopeHintSettings: '此处仅添加全局内容（所有项目生效）。项目专属内容请让 Agent 在会话中保存，以自动绑定当前项目。',
+        scopeHintSettings: '此处默认添加全局内容（所有项目生效）。项目专属内容建议让 Agent 在会话中保存，以自动绑定当前项目。',
         configTitle: '提醒与默认设置',
         nudgesEnabled: '重复纠正提醒',
         repeatThreshold: '触发次数阈值',
@@ -88,32 +114,67 @@ window.__ModuleLoader__.load({
         rememberDefault: '“记住 X”默认存为',
         rememberDefaults: { memory: '记忆（软参考）', rule: '规则（强约束）' },
         memoryIndexMax: '记忆索引条数上限',
+        judgeTitle: '语义评判（判断什么值得长期保存）',
+        judgeEnabled: '启用语义评判',
+        judgeSensitivity: '评判严格度',
+        judgeSensitivities: { conservative: '保守（宁缺勿滥）', balanced: '均衡', aggressive: '积极（尽量多留）' },
+        judgeConfidenceThreshold: '置信度阈值',
+        judgeSkipTrivialTurns: '跳过无实质内容的轮次',
+        judgeProvider: '评判模型 provider（留空 = 用当前会话模型）',
+        judgeModel: '评判模型名（留空 = 用当前会话模型）',
+        judgeHint: '留空时复用当前会话模型，并强制最低推理强度、限制输出长度，异步运行，不阻塞对话。',
         saveConfig: '保存设置',
         agentPath: '全局规则文件',
-        suggestionTitle: '发现可保存的内容',
-        suggestionBody: '检测到重复纠正：',
-        suggestionExplicit: '用户明确要求记住：',
-        saveNow: '保存',
-        confirmSaveQuestion: '确认保存到用户习惯与规则？',
-        dismiss: '忽略',
-        saved: '已保存',
-        openSettings: '在设置中管理',
+        pendingTitle: '待审核的建议',
+        pendingWhy: '推荐理由',
+        pendingWhyNone: '未提供理由',
+        pendingConfidence: '置信度',
+        pendingTargetMissing: '原目标已不存在（可当作新增处理）',
+        pendingOld: '现有内容',
+        pendingNew: '建议内容',
+        pendingStatement: '可编辑的陈述',
+        pendingFrom: '来源会话',
+        approve: '保存',
+        reject: '忽略',
+        approved: '已保存到用户习惯与规则。',
+        rejected: '已忽略该建议。',
         savedToast: '已保存。',
         alreadyExists: '内容已存在，未重复添加。',
+        secretOnly: '内容只有密钥/令牌等敏感信息，未保存。',
         removed: '已删除。',
-        countRules: '条规则',
-        countMemories: '条记忆',
+        archived: '已归档。',
+        saveNow: '保存',
+        nudgeTitle: '可长期保存',
+        nudgeBody: '这一轮看起来值得长期保留：',
+        nudgeMore: '还有 %s 条待审核',
+        dismiss: '忽略',
+        confirmDelete: '删除后无法恢复，确认删除？',
+        projectPick: '所属项目',
+        inactive: '已失效',
+        saveFailed: '保存失败，请重试。',
+        alreadyResolved: '这条建议已被处理过，未重复保存。',
+        limitReached: '已达数量上限，请先删除或归档一些条目。',
+        restore: '恢复',
+        showArchived: '显示已失效',
+        hideArchived: '隐藏已失效',
+        editInline: '编辑',
+        close: '关闭',
+        projectRequired: '请先选择所属项目',
+        loading: '正在加载…',
+        dismissFailed: '操作失败，请重试。',
       },
       en: {
         nav: 'User standards',
         title: 'User standards',
-        subtitle: 'Rules (hard constraints, always injected) and memories (soft notes, retrieved on demand); each can be global or project-only.',
+        subtitle: 'Rules (hard constraints, always injected) and memories (soft notes, retrieved on demand); each can be global or project-only. The system decides what is worth keeping and asks you first.',
         loadFailed: 'Failed to load',
         retry: 'Retry',
         tabRules: 'Rules',
         tabMemories: 'Memories',
-        noRules: 'No rules yet. Rules are injected into every session; add one below.',
-        noMemories: 'No memories yet. "Remember X" notes go here — the index is injected, full content is retrieved on demand.',
+        tabPending: 'Review',
+        noRules: 'No rules yet. Rules are injected into every session; add one below, or let the agent save one in-session.',
+        noMemories: 'No memories yet. "Remember X" notes live here — only the index is injected, full content is retrieved on demand.',
+        noPending: 'Nothing to review. When you say "remember X", correct me, or a substantial turn converges on a conclusion, anything worth keeping is filed here for your confirmation.',
         addRuleTitle: 'Add a rule',
         addMemoryTitle: 'Add a memory',
         addPlaceholder: 'e.g. Always reply in English; keep code comments concise',
@@ -123,14 +184,18 @@ window.__ModuleLoader__.load({
         categories: { user: 'Preference', feedback: 'Correction', project: 'Project', reference: 'Reference' },
         scope: 'Scope',
         scopes: { user: 'Global (all projects)', project: 'Current project only' },
+        layer: 'Save as',
+        layers: { rule: 'Rule (always injected)', memory: 'Memory (on demand)' },
         edit: 'Edit',
         remove: 'Remove',
+        archive: 'Archive',
+        promote: 'Promote to rule',
         cancel: 'Cancel',
         confirm: 'Save changes',
         source: 'Source',
-        sources: { manual: 'Manual', settings: 'Settings', agent: 'Agent', command: 'Command' },
+        sources: { manual: 'Manual', settings: 'Settings', agent: 'Agent', command: 'Command', 'review-approved': 'Approved', promoted: 'Promoted' },
         memoryHint: 'At most %s memories are injected as an index; full content is retrieved by the agent via recall.',
-        scopeHintSettings: 'Only global entries are added here (all projects). For project-specific entries, ask the agent to save them in-session so the current project is bound automatically.',
+        scopeHintSettings: 'Entries added here are global (all projects). For project-specific entries, ask the agent to save them in-session so the current project is bound automatically.',
         configTitle: 'Reminders & defaults',
         nudgesEnabled: 'Repeated-correction reminders',
         repeatThreshold: 'Repeat threshold',
@@ -140,27 +205,60 @@ window.__ModuleLoader__.load({
         rememberDefault: '“Remember X” saves as',
         rememberDefaults: { memory: 'Memory (soft note)', rule: 'Rule (hard constraint)' },
         memoryIndexMax: 'Memory index limit',
+        judgeTitle: 'Semantic judgement (what is worth keeping)',
+        judgeEnabled: 'Enable semantic judgement',
+        judgeSensitivity: 'Strictness',
+        judgeSensitivities: { conservative: 'Conservative', balanced: 'Balanced', aggressive: 'Eager' },
+        judgeConfidenceThreshold: 'Confidence threshold',
+        judgeSkipTrivialTurns: 'Skip turns with nothing substantive',
+        judgeProvider: 'Judge provider (empty = current session model)',
+        judgeModel: 'Judge model (empty = current session model)',
+        judgeHint: 'When empty, the current session model is reused with the lowest reasoning effort and a capped output length, run asynchronously so the conversation is never blocked.',
         saveConfig: 'Save settings',
         agentPath: 'Global rules file',
-        suggestionTitle: 'Something worth saving',
-        suggestionBody: 'Repeated correction detected:',
-        suggestionExplicit: 'You asked to remember:',
-        saveNow: 'Save',
-        confirmSaveQuestion: 'Confirm saving to user standards?',
-        dismiss: 'Dismiss',
-        saved: 'Saved',
-        openSettings: 'Manage in settings',
+        pendingTitle: 'Suggestions awaiting review',
+        pendingWhy: 'Why',
+        pendingWhyNone: 'No rationale provided',
+        pendingConfidence: 'Confidence',
+        pendingTargetMissing: 'The original entry no longer exists (will be added)',
+        pendingOld: 'Existing',
+        pendingNew: 'Proposed',
+        pendingStatement: 'Editable statement',
+        pendingFrom: 'From session',
+        approve: 'Save',
+        reject: 'Dismiss',
+        approved: 'Saved to user standards.',
+        rejected: 'Suggestion dismissed.',
         savedToast: 'Saved.',
         alreadyExists: 'That entry already exists — nothing was added.',
+        secretOnly: 'That text is only secrets/tokens after redaction — nothing was saved.',
         removed: 'Removed.',
-        countRules: 'rules',
-        countMemories: 'memories',
+        archived: 'Archived.',
+        saveNow: 'Save',
+        nudgeTitle: 'Worth keeping',
+        nudgeBody: 'This turn looks worth keeping long-term:',
+        nudgeMore: '%s more awaiting review',
+        dismiss: 'Dismiss',
+        confirmDelete: 'This cannot be undone. Delete anyway?',
+        projectPick: 'Project',
+        inactive: 'Inactive',
+        saveFailed: 'Save failed — please try again.',
+        alreadyResolved: 'This suggestion was already handled — nothing was saved again.',
+        limitReached: 'Limit reached — remove or archive some entries first.',
+        restore: 'Restore',
+        showArchived: 'Show inactive',
+        hideArchived: 'Hide inactive',
+        editInline: 'Edit',
+        close: 'Close',
+        projectRequired: 'Pick a project first',
+        loading: 'Loading…',
+        dismissFailed: 'Action failed — please try again.',
       },
     }
 
     function detectLang(ctx) {
       try {
-        const locale = ctx.get('locale')?.getLocale?.()
+        const locale = ctx?.get?.('locale')?.getLocale?.()
         const active = locale?.active || locale?.current || locale?.language
         if (active) return String(active).toLowerCase().startsWith('zh') ? 'zh' : 'en'
       } catch { /* ignore */ }
@@ -174,7 +272,7 @@ window.__ModuleLoader__.load({
     const C = {
       text: 'var(--dsw-alias-label-primary, #e6e6e6)',
       textLo: 'var(--dsw-alias-label-secondary, #9aa0a6)',
-      textFaint: 'var(--dsw-alias-label-secondary, #6f7378)',
+      textFaint: 'var(--dsw-alias-label-tertiary, #86868b)',
       line: 'var(--dsw-alias-border-l2, rgba(255,255,255,0.12))',
       lineSoft: 'var(--dsw-alias-border-l1, rgba(255,255,255,0.08))',
       bg: 'var(--dsw-alias-bg-layer-1, rgba(255,255,255,0.04))',
@@ -202,32 +300,42 @@ window.__ModuleLoader__.load({
       return data
     }
 
-    function useStandards(t) {
+    /** Statuses that mean "the entry really landed". Everything else is a refusal. */
+    const SAVED_STATUSES = ['created', 'updated', 'duplicate', 'removed', 'superseded', 'promoted', 'archived']
+    const isSaved = (res) => !!res && SAVED_STATUSES.includes(res.status)
+
+    function useStandards(t, options) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
+      const url = options?.all ? `${STATE_URL}?all=1` : STATE_URL
 
       const load = useCallback(async () => {
         setError(null)
         try {
-          setData(await getJson(STATE_URL))
+          setData(await getJson(url))
         } catch (e) {
           setError(e?.message || t.loadFailed)
         }
-      }, [t])
+      }, [t, url])
 
       useEffect(() => { void load() }, [load])
 
+      /**
+       * Returns `{ ok, result }`. `ok` is false both for a transport failure and
+       * for a refusal the Host reported as a result — callers must not show a
+       * success state without checking it.
+       */
       const act = useCallback(async (body) => {
         setBusy(true)
         setError(null)
         try {
           const res = await postUpdate(body)
           setData(res.state)
-          return res.result
+          return { ok: true, result: res.result }
         } catch (e) {
           setError(e?.message || t.loadFailed)
-          return null
+          return { ok: false, result: null }
         } finally {
           setBusy(false)
         }
@@ -236,39 +344,190 @@ window.__ModuleLoader__.load({
       return { data, error, busy, load, act }
     }
 
-    function EntryRow({ entry, layer, t, busy, onEdit, onRemove }) {
+    /** One saved entry (rule or memory) with inline edit + lifecycle actions. */
+    function EntryRow({ entry, layer, t, busy, onEdit, onRemove, onArchive, onPromote, onRestore }) {
       const [editing, setEditing] = useState(false)
       const [draft, setDraft] = useState(entry.text)
+      const [confirming, setConfirming] = useState(false)
+      // Resync when the stored text changes underneath us (agent-side edit, or a
+      // restore): otherwise the editor opens on stale text and saving reverts it.
+      useEffect(() => { setDraft(entry.text) }, [entry.text])
       const save = async () => {
         if (!draft.trim()) return
         const res = await onEdit(layer, entry.id, draft.trim())
-        if (res && res.status !== 'not-found') setEditing(false)
+        if (res?.ok && isSaved(res.result)) setEditing(false)
       }
       const scopeLabel = (t.scopes[entry.scope] || entry.scope || t.scopes.user)
-      const meta = layer === 'rule'
-        ? `${scopeLabel} · ${t.categories[entry.category] || entry.category}`
-        : scopeLabel
-      return h('div', { className: 'dsus-entry' },
+      const inactive = entry.status && entry.status !== 'active'
+      return h('div', { className: 'dsus-entry', style: inactive ? { opacity: 0.55 } : undefined },
         !editing
-          ? h('div', { style: { fontSize: 13, lineHeight: 1.55, color: C.text, whiteSpace: 'pre-wrap' } }, entry.text)
+          ? h('div', { style: { fontSize: 13, lineHeight: 1.55, color: C.text, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, entry.text)
           : h('textarea', {
               className: 'dsus-field', value: draft, rows: 2,
               onChange: (e) => setDraft(e.target.value),
             }),
         h('div', { className: 'dsus-entry-foot' },
           h('span', { className: 'dsus-pill' + (entry.scope === 'user' ? ' brand' : '') }, scopeLabel),
-          layer === 'rule' ? h('span', { className: 'dsus-pill' }, t.categories[entry.category] || entry.category) : null,
+          layer === 'rule'
+            ? h('span', { className: 'dsus-pill' }, t.categories[entry.category] || entry.category)
+            : null,
+          inactive ? h('span', { className: 'dsus-pill muted' }, t.inactive) : null,
           h('span', { style: { color: C.textFaint } }, `${t.source}: ${t.sources[entry.source] || entry.source}`),
-          h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 12 } },
+          h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 12, alignItems: 'center' } },
             editing
               ? h(React.Fragment, {},
                   h('button', { className: 'dsus-link', disabled: busy, onClick: save }, t.confirm),
                   h('button', { className: 'dsus-link muted', disabled: busy, onClick: () => { setDraft(entry.text); setEditing(false) } }, t.cancel),
                 )
-              : h(React.Fragment, {},
-                  h('button', { className: 'dsus-link', disabled: busy, onClick: () => setEditing(true) }, t.edit),
-                  h('button', { className: 'dsus-link muted', disabled: busy, onClick: () => onRemove(layer, entry.id) }, t.remove),
-                ),
+              : confirming
+                ? h(React.Fragment, {},
+                    h('span', { style: { color: C.danger } }, t.confirmDelete),
+                    h('button', { className: 'dsus-link danger', disabled: busy, onClick: () => { setConfirming(false); onRemove(layer, entry.id) } }, t.remove),
+                    h('button', { className: 'dsus-link muted', disabled: busy, onClick: () => setConfirming(false) }, t.cancel),
+                  )
+                : h(React.Fragment, {},
+                    inactive
+                      ? h('button', { className: 'dsus-link', disabled: busy, onClick: () => onRestore(layer, entry.id) }, t.restore)
+                      : h('button', { className: 'dsus-link', disabled: busy, onClick: () => setEditing(true) }, t.edit),
+                    layer === 'memory' && !inactive
+                      ? h('button', { className: 'dsus-link', disabled: busy, onClick: () => onPromote(layer, entry.id) }, t.promote)
+                      : null,
+                    inactive
+                      ? null
+                      : h('button', { className: 'dsus-link muted', disabled: busy, onClick: () => onArchive(layer, entry.id) }, t.archive),
+                    h('button', { className: 'dsus-link danger', disabled: busy, onClick: () => setConfirming(true) }, t.remove),
+                  ),
+          ),
+        ),
+      )
+    }
+
+    /**
+     * Review card for one judgement candidate.
+     * Everything is editable before it lands: statement, layer, scope. When the
+     * judge proposed an update/supersede, the text that would be replaced is
+     * shown next to the proposal so the decision is informed.
+     */
+    function CandidateCard({ candidate, t, busy, projects, onApprove, onReject }) {
+      const [text, setText] = useState(candidate.statement)
+      const [layer, setLayer] = useState(candidate.layer || 'memory')
+      const [scope, setScope] = useState(candidate.scope || 'user')
+      const [projectPath, setProjectPath] = useState(candidate.projectPath || candidate.cwd || '')
+      const [failure, setFailure] = useState(null)
+      useEffect(() => {
+        setText(candidate.statement)
+        setLayer(candidate.layer || 'memory')
+        setScope(candidate.scope || 'user')
+        setProjectPath(candidate.projectPath || candidate.cwd || '')
+        setFailure(null)
+      }, [candidate.id])
+
+      const replacing = candidate.action === 'supersede' || candidate.action === 'update'
+      // An `update` rewrites an existing entry in ITS OWN layer (store.js
+      // applyCandidate → updateRule/updateMemory on targetId), so switching the
+      // layer would target an id that does not exist there and silently fail.
+      const layerLocked = candidate.action === 'update'
+      const projectOptions = useMemo(() => {
+        const set = new Set([...(projects || []), candidate.cwd, candidate.projectPath].filter(Boolean))
+        return [...set]
+      }, [projects, candidate.cwd, candidate.projectPath])
+      const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
+
+      const canApprove = Boolean(text.trim()) && (scope !== 'project' || Boolean(projectPath))
+
+      const submit = async () => {
+        const res = await onApprove(candidate.id, {
+          text: text.trim(), layer, scope,
+          projectPath: scope === 'project' ? projectPath : undefined,
+        })
+        // Keep the card mounted on failure so the user can fix and retry.
+        if (res?.ok && isSaved(res.result)) return
+        setFailure(res?.ok ? (res.result?.status === 'limit' ? t.limitReached : t.saveFailed) : t.saveFailed)
+      }
+
+      return h('div', { className: 'dsus-entry cand' },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
+          h('span', { className: 'dsus-pill brand' }, candidate.title || t.pendingTitle),
+          h('span', { className: 'dsus-pill' }, `${t.layers[layer] || layer}`),
+          h('span', { className: 'dsus-pill' + (scope === 'user' ? ' brand' : '') }, t.scopes[scope]),
+          typeof candidate.confidence === 'number'
+            ? h('span', { className: 'dsus-pill' }, `${t.pendingConfidence} ${Math.round(candidate.confidence * 100)}%`)
+            : null,
+        ),
+
+        replacing
+          ? h('div', { className: 'dsus-cmp' },
+              h('div', { className: 'old' },
+                h('span', { className: 'dsus-cmp-label' }, t.pendingOld),
+                candidate.targetText || (candidate.targetMissing ? t.pendingTargetMissing : '—'),
+              ),
+              h('div', { className: 'new' },
+                h('span', { className: 'dsus-cmp-label' }, t.pendingNew),
+                text || '—',
+              ),
+            )
+          : null,
+
+        h('div', { style: { fontSize: 11, color: C.textLo, marginBottom: 4 } }, t.pendingStatement),
+        h('textarea', {
+          className: 'dsus-field', rows: 3, value: text,
+          onChange: (e) => setText(e.target.value),
+        }),
+
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12, color: C.textLo } }, t.layer),
+          h('select', {
+            className: 'dsus-field small', value: layer, disabled: layerLocked,
+            title: layerLocked ? t.layers[layer] : undefined,
+            onChange: (e) => setLayer(e.target.value),
+          },
+            h('option', { value: 'rule' }, t.layers.rule),
+            h('option', { value: 'memory' }, t.layers.memory),
+          ),
+          h('span', { style: { fontSize: 12, color: C.textLo } }, t.scope),
+          h('select', { className: 'dsus-field small', value: scope, onChange: (e) => setScope(e.target.value) },
+            h('option', { value: 'user' }, t.scopes.user),
+            h('option', { value: 'project' }, t.scopes.project),
+          ),
+          scope === 'project'
+            ? (projectOptions.length
+                ? h('select', {
+                    className: 'dsus-field small', value: projectPath,
+                    onChange: (e) => setProjectPath(e.target.value), title: projectPath,
+                  },
+                    h('option', { value: '' }, '—'),
+                    projectOptions.map((p) => h('option', { key: p, value: p, title: p }, baseName(p))),
+                  )
+                : h('input', {
+                    className: 'dsus-field small', value: projectPath, placeholder: t.projectPick,
+                    style: { width: 220 }, onChange: (e) => setProjectPath(e.target.value),
+                  }))
+            : null,
+          scope === 'project'
+            ? h('span', { style: { fontSize: 11, color: canApprove ? C.textFaint : C.danger } },
+                canApprove ? `${t.projectPick}: ${baseName(projectPath)}` : t.projectRequired)
+            : null,
+        ),
+
+        h('div', { className: 'dsus-why' },
+          h('strong', { style: { color: C.text } }, `${t.pendingWhy}: `),
+          candidate.rationale || t.pendingWhyNone,
+          candidate.trigger ? h('span', { style: { opacity: 0.7 } }, ` · ${candidate.trigger}`) : null,
+        ),
+
+        failure
+          ? h('div', { style: { color: C.danger, fontSize: 11, marginTop: 8 } }, failure)
+          : null,
+
+        h('div', { className: 'dsus-entry-foot' },
+          h('span', { style: { color: C.textFaint, overflowWrap: 'anywhere' } },
+            candidate.cwd ? `${t.pendingFrom}: ${candidate.cwd}` : ''),
+          h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 10 } },
+            h('button', {
+              className: 'dsus-btn', disabled: busy || !canApprove,
+              onClick: submit,
+            }, busy ? '…' : t.approve),
+            h('button', { className: 'dsus-btn ghost', disabled: busy, onClick: () => onReject(candidate.id) }, t.reject),
           ),
         ),
       )
@@ -276,13 +535,24 @@ window.__ModuleLoader__.load({
 
     function ConfigPanel({ config, t, busy, onSave }) {
       const [draft, setDraft] = useState(config)
-      useEffect(() => { setDraft(config) }, [config])
-      const set = (k, v) => setDraft((d) => ({ ...d, [k]: v }))
+      const [dirty, setDirty] = useState(false)
+      // `act` replaces the whole state object, so `config` is a NEW reference
+      // after every unrelated write. Resyncing on reference equality would
+      // silently discard whatever the user is typing in the judge fields.
+      useEffect(() => {
+        if (!dirty) setDraft(config)
+      }, [config, dirty])
+      const set = (k, v) => { setDirty(true); setDraft((d) => ({ ...d, [k]: v })) }
       const row = (key, label, control) => h('div', { className: 'dsus-row' }, h('span', {}, label), control)
-      const numInput = (key, min, max) => h('input', {
-        type: 'number', min, max, value: draft[key],
+      const numInput = (key, min, max, step) => h('input', {
+        type: 'number', min, max, step, value: draft[key],
         onChange: (e) => set(key, e.target.value),
-        className: 'dsus-field small', style: { width: 66 },
+        className: 'dsus-field small', style: { width: 72 },
+      })
+      const textInput = (key, placeholder) => h('input', {
+        type: 'text', value: draft[key] ?? '', placeholder,
+        onChange: (e) => set(key, e.target.value),
+        className: 'dsus-field small', style: { width: 180 },
       })
       const checkbox = (key) => h('input', {
         type: 'checkbox', checked: !!draft[key],
@@ -293,28 +563,57 @@ window.__ModuleLoader__.load({
         value: draft[key], onChange: (e) => set(key, e.target.value),
         className: 'dsus-field small',
       }, Object.keys(options).map((k) => h('option', { key: k, value: k }, options[k])))
+
+      const num = (key, fallback, min, max) => {
+        // An empty box must NOT silently become 0 — keep the previous value.
+        const raw = draft[key]
+        if (raw === '' || raw == null) return fallback
+        const n = Number(raw)
+        if (!Number.isFinite(n)) return fallback
+        return Math.min(max, Math.max(min, n))
+      }
+
       return h('div', { className: 'dsus-card' },
         h('div', { style: { fontSize: 13, fontWeight: 600, color: C.text, marginBottom: 6 } }, t.configTitle),
         row('rememberDefault', t.rememberDefault, select('rememberDefault', t.rememberDefaults)),
         row('memoryIndexMax', t.memoryIndexMax, numInput('memoryIndexMax', 0, 200)),
-        h('div', { style: { fontSize: 11, color: C.textFaint, margin: '2px 0 6px', lineHeight: 1.5 } }, t.memoryHint.replace('%s', String(draft.memoryIndexMax ?? 20))),
+        h('div', { className: 'dsus-hint' }, t.memoryHint.replace('%s', String(draft.memoryIndexMax ?? 20))),
         row('nudgesEnabled', t.nudgesEnabled, checkbox('nudgesEnabled')),
         row('repeatThreshold', t.repeatThreshold, numInput('repeatThreshold', 1, 10)),
         row('cooldownMinutes', t.cooldownMinutes, numInput('cooldownMinutes', 0, 1440)),
         row('confirmOnNudge', t.confirmOnNudge, checkbox('confirmOnNudge')),
         row('autoSaveOnExplicit', t.autoSaveOnExplicit, checkbox('autoSaveOnExplicit')),
+
+        h('div', { style: { fontSize: 13, fontWeight: 600, color: C.text, margin: '14px 0 6px' } }, t.judgeTitle),
+        row('judgeEnabled', t.judgeEnabled, checkbox('judgeEnabled')),
+        row('judgeSensitivity', t.judgeSensitivity, select('judgeSensitivity', t.judgeSensitivities)),
+        row('judgeConfidenceThreshold', t.judgeConfidenceThreshold, numInput('judgeConfidenceThreshold', 0, 1, 0.05)),
+        row('judgeSkipTrivialTurns', t.judgeSkipTrivialTurns, checkbox('judgeSkipTrivialTurns')),
+        row('judgeProvider', t.judgeProvider, textInput('judgeProvider', 'e.g. openai')),
+        row('judgeModel', t.judgeModel, textInput('judgeModel', 'e.g. a cheap fast model')),
+        h('div', { className: 'dsus-hint' }, t.judgeHint),
+
         h('button', {
           className: 'dsus-btn', disabled: busy,
           style: { marginTop: 10 },
-          onClick: () => onSave({
-            nudgesEnabled: !!draft.nudgesEnabled,
-            repeatThreshold: Number(draft.repeatThreshold) || 2,
-            cooldownMinutes: Number.isFinite(Number(draft.cooldownMinutes)) ? Number(draft.cooldownMinutes) : 0,
-            confirmOnNudge: !!draft.confirmOnNudge,
-            autoSaveOnExplicit: !!draft.autoSaveOnExplicit,
-            rememberDefault: draft.rememberDefault === 'rule' ? 'rule' : 'memory',
-            memoryIndexMax: Number.isFinite(Number(draft.memoryIndexMax)) ? Number(draft.memoryIndexMax) : 20,
-          }),
+          onClick: () => {
+            onSave({
+              nudgesEnabled: !!draft.nudgesEnabled,
+              repeatThreshold: num('repeatThreshold', 2, 1, 10),
+              cooldownMinutes: num('cooldownMinutes', 30, 0, 1440),
+              confirmOnNudge: !!draft.confirmOnNudge,
+              autoSaveOnExplicit: !!draft.autoSaveOnExplicit,
+              rememberDefault: draft.rememberDefault === 'rule' ? 'rule' : 'memory',
+              memoryIndexMax: num('memoryIndexMax', 20, 0, 200),
+              judgeEnabled: !!draft.judgeEnabled,
+              judgeSkipTrivialTurns: draft.judgeSkipTrivialTurns !== false,
+              judgeSensitivity: draft.judgeSensitivity || 'balanced',
+              judgeConfidenceThreshold: num('judgeConfidenceThreshold', 0.65, 0, 1),
+              judgeProvider: String(draft.judgeProvider || '').trim(),
+              judgeModel: String(draft.judgeModel || '').trim(),
+            })
+            setDirty(false)
+          },
         }, t.saveConfig),
       )
     }
@@ -322,47 +621,102 @@ window.__ModuleLoader__.load({
     function StandardsSection(props) {
       const ctx = props.ctx
       const t = DICTS[detectLang(ctx)]
-      const { data, error, busy, load, act } = useStandards(t)
+      const { data, error, busy, load, act } = useStandards(t, { all: true })
       const [tab, setTab] = useState('rule')
       const [draft, setDraft] = useState('')
       const [category, setCategory] = useState('user')
-      const [scope, setScope] = useState('user')
       const [notice, setNotice] = useState(null)
+      const [showArchived, setShowArchived] = useState(false)
+      // The settings page works across sessions, so every write asks the Host
+      // for the all-sessions projection (the turn-tail card asks for its own).
+      const run = useCallback((body) => act({ ...body, all: 1 }), [act])
+      const flash = useCallback((msg, kind) => {
+        setNotice({ msg, kind: kind || 'ok' })
+      }, [])
+      // One timer for the whole page; a second flash supersedes the first
+      // instead of being cut short by an older timeout.
+      useEffect(() => {
+        if (!notice) return undefined
+        const timer = setTimeout(() => setNotice(null), 2600)
+        return () => clearTimeout(timer)
+      }, [notice])
 
-      const flash = (msg) => {
-        setNotice(msg)
-        setTimeout(() => setNotice(null), 2600)
-      }
+      // The settings page must not show a stale list while a candidate is
+      // approved from the turn-tail chip in another surface.
+      useEffect(() => {
+        const timer = setInterval(() => { void load() }, 15000)
+        const onFocus = () => { void load() }
+        window.addEventListener('focus', onFocus)
+        return () => { clearInterval(timer); window.removeEventListener('focus', onFocus) }
+      }, [load])
 
       const add = async () => {
         if (!draft.trim()) return
-        // Project scope is intentionally unavailable on this global settings page:
-        // there is no reliable "current project" here, and a wrong projectPath would
-        // write AGENTS.md into the wrong folder. Project-scoped entries should be
-        // created by the agent in-session (via the tool or the nudge chip), where cwd
-        // is known. See issue: settings project-scope misrouting.
-        const res = await act({ action: 'add', layer: tab, text: draft.trim(), category, scope: 'user' })
-        if (res) {
-          if (res.status === 'duplicate') flash(t.alreadyExists)
-          else setDraft('')
-        }
+        // This page has no reliable "current project" (it can be opened from any
+        // window), so project scope is only offered on review candidates, where
+        // the originating cwd is known. A wrong projectPath would write an
+        // AGENTS.md into the wrong folder.
+        const res = await run({ action: 'add', layer: tab, text: draft.trim(), category, scope: 'user' })
+        if (!res.ok) { flash(t.saveFailed, 'err'); return }
+        const status = res.result?.status
+        if (status === 'duplicate') flash(t.alreadyExists, 'err')
+        else if (status === 'secret-only') flash(t.secretOnly, 'err')
+        else if (status === 'limit') flash(t.limitReached, 'err')
+        else if (status === 'empty') flash(t.saveFailed, 'err')
+        else { setDraft(''); flash(t.savedToast) }
       }
       const edit = async (layer, id, text) => {
-        const res = await act({ action: 'update', layer, id, text })
-        if (res && res.status !== 'not-found') flash(t.saved)
+        const res = await run({ action: 'update', layer, id, text })
+        if (!res.ok) { flash(t.saveFailed, 'err'); return res }
+        if (isSaved(res.result)) flash(t.savedToast)
+        else flash(t.saveFailed, 'err')
         return res
       }
       const remove = async (layer, id) => {
-        const res = await act({ action: 'remove', layer, id })
-        if (res && res.status !== 'not-found') flash(t.removed)
+        const res = await run({ action: 'remove', layer, id })
+        if (res.ok && res.result?.status === 'removed') flash(t.removed)
+        else flash(t.saveFailed, 'err')
+      }
+      const archive = async (layer, id) => {
+        const res = await run({ action: 'archive', layer, id })
+        if (res.ok && !['not-found', 'unknown-action'].includes(res.result?.status)) flash(t.archived)
+        else flash(t.saveFailed, 'err')
+      }
+      const restore = async (layer, id) => {
+        const res = await run({ action: 'restore', layer, id })
+        if (isSaved(res.result)) flash(t.savedToast)
+        else flash(t.saveFailed, 'err')
+      }
+      const promote = async (layer, id) => {
+        const res = await run({ action: 'promote', layer, id, targetLayer: layer === 'memory' ? 'rule' : 'memory' })
+        if (isSaved(res.result)) flash(t.savedToast)
+        else flash(t.saveFailed, 'err')
       }
       const saveConfig = async (patch) => {
-        const res = await act({ action: 'config', patch })
-        if (res) flash(t.saved)
+        const res = await run({ action: 'config', patch })
+        if (res.ok) flash(t.savedToast)
+        else flash(t.saveFailed, 'err')
+      }
+      /** Returns `{ ok, result }` — the review card keeps itself mounted on failure. */
+      const approve = async (id, overrides) => {
+        const res = await run({ action: 'approve', id, ...overrides })
+        if (!res.ok) return res
+        const status = res.result?.status
+        if (isSaved(res.result)) flash(t.approved)
+        else if (status === 'already-resolved') flash(t.alreadyResolved, 'err')
+        else if (status === 'limit') flash(t.limitReached, 'err')
+        else if (status === 'no-project') flash(t.projectRequired, 'err')
+        else flash(t.saveFailed, 'err')
+        return res
+      }
+      const reject = async (id) => {
+        const res = await run({ action: 'reject', id })
+        if (res.ok && res.result?.status === 'updated') flash(t.rejected)
+        else flash(t.dismissFailed, 'err')
       }
 
       const styles = {
-        wrap: { maxWidth: 680, margin: '0 auto', padding: '4px 2px 24px', color: C.text, fontFamily: 'inherit' },
+        wrap: { maxWidth: 720, margin: '0 auto', padding: '4px 2px 24px', color: C.text, fontFamily: 'inherit' },
         h1: { fontSize: 19, fontWeight: 600, margin: '0 0 4px' },
         sub: { fontSize: 12, color: C.textLo, marginBottom: 18, lineHeight: 1.6 },
       }
@@ -371,146 +725,246 @@ window.__ModuleLoader__.load({
         onClick: () => { setTab(key); setDraft('') },
       }, label)
 
-      const entries = !data ? [] : (tab === 'rule' ? data.rules : data.memories)
+      const pending = data?.pendingCandidates || []
+      const archivedCount = !data ? 0 : (tab === 'rule'
+        ? (data.rules || []).filter((e) => e.status && e.status !== 'active').length
+        : (data.memories || []).filter((e) => e.status && e.status !== 'active').length)
+      const entries = !data
+        ? []
+        : (tab === 'rule' ? data.rules : data.memories).filter((e) => showArchived || !e.status || e.status === 'active')
 
       return h('div', { style: styles.wrap },
         h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
           h('h1', { style: styles.h1 }, t.title),
-          typeof props.close === 'function' ? h('button', { className: 'dsus-btn ghost', onClick: props.close, 'aria-label': 'Close' }, '✕') : null,
+          typeof props.close === 'function'
+            ? h('button', { className: 'dsus-btn ghost', onClick: props.close, 'aria-label': t.close }, '✕')
+            : null,
         ),
         h('div', { style: styles.sub }, t.subtitle),
         h('div', { style: { display: 'inline-flex', gap: 4, padding: 3, borderRadius: 999, background: C.bg, border: `1px solid ${C.lineSoft}`, marginBottom: 16 } },
-          tabBtn('rule', `${t.tabRules} · ${data ? data.stats.totalRules : 0}`),
-          tabBtn('memory', `${t.tabMemories} · ${data ? data.stats.totalMemories : 0}`),
+          // Count what the tab actually lists, so the number and the rows agree.
+          tabBtn('rule', `${t.tabRules} · ${data ? data.rules.filter((e) => e.status !== 'active' ? showArchived : true).length : 0}`),
+          tabBtn('memory', `${t.tabMemories} · ${data ? data.memories.filter((e) => e.status !== 'active' ? showArchived : true).length : 0}`),
+          tabBtn('pending', `${t.tabPending} · ${pending.length}`),
         ),
 
         error ? h('div', { style: { color: C.danger, fontSize: 12, marginBottom: 12 } },
-          `${t.loadFailed}: ${error}`, ' ', h('button', { className: 'dsus-btn ghost', onClick: load }, t.retry)) : null,
+          `${t.loadFailed}: ${error} `,
+          h('button', { className: 'dsus-btn ghost', onClick: load }, t.retry)) : null,
 
-        !data ? h('div', { style: { color: C.textLo, fontSize: 12 } }, '…') : h(React.Fragment, {},
-          h('div', { className: 'dsus-card' },
-            h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 10 } },
-              tab === 'rule' ? t.addRuleTitle : t.addMemoryTitle),
-            h('textarea', {
-              className: 'dsus-field', rows: 2, value: draft, placeholder: t.addPlaceholder,
-              onChange: (e) => setDraft(e.target.value),
-            }),
-            tab === 'memory' ? h('div', { style: { fontSize: 11, color: C.textFaint, marginTop: 8, lineHeight: 1.5 } }, t.scopeHintSettings) : null,
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, flexWrap: 'wrap' } },
-              tab === 'rule' ? h(React.Fragment, {},
-                h('span', { style: { fontSize: 12, color: C.textLo } }, t.category),
-                h('select', { value: category, onChange: (e) => setCategory(e.target.value), className: 'dsus-field small' },
-                  Object.keys(t.categories).map((k) => h('option', { key: k, value: k }, t.categories[k]))),
-              ) : null,
-              h('button', { className: 'dsus-btn', disabled: busy || !draft.trim(), onClick: add, style: { marginLeft: 'auto' } },
-                busy ? t.saving : t.add),
-            ),
-          ),
+        !data ? h('div', { style: { color: C.textLo, fontSize: 12 } }, t.loading) : h(React.Fragment, {},
 
-          entries.length === 0
-            ? h('div', { className: 'dsus-empty' }, tab === 'rule' ? t.noRules : t.noMemories)
-            : h('div', { style: { marginBottom: 16 } },
-                entries.map((e) => h(EntryRow, { key: e.id, entry: e, layer: tab, t, busy, onEdit: edit, onRemove: remove }))),
+          tab === 'pending'
+            ? (pending.length === 0
+                ? h('div', { className: 'dsus-empty' }, t.noPending)
+                : h('div', { style: { marginBottom: 16 } },
+                    pending.map((c) => h(CandidateCard, {
+                      key: c.id, candidate: c, t, busy,
+                      projects: data.projects,
+                      onApprove: approve, onReject: reject,
+                    }))))
+            : h(React.Fragment, {},
+                h('div', { className: 'dsus-card' },
+                  h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 10 } },
+                    tab === 'rule' ? t.addRuleTitle : t.addMemoryTitle),
+                  h('textarea', {
+                    className: 'dsus-field', rows: 2, value: draft, placeholder: t.addPlaceholder,
+                    onChange: (e) => setDraft(e.target.value),
+                  }),
+                  h('div', { className: 'dsus-hint', style: { marginTop: 8 } }, t.scopeHintSettings),
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, flexWrap: 'wrap' } },
+                    tab === 'rule' ? h(React.Fragment, {},
+                      h('span', { style: { fontSize: 12, color: C.textLo } }, t.category),
+                      h('select', { value: category, onChange: (e) => setCategory(e.target.value), className: 'dsus-field small' },
+                        Object.keys(t.categories).map((k) => h('option', { key: k, value: k }, t.categories[k]))),
+                    ) : null,
+                    h('button', { className: 'dsus-btn', disabled: busy || !draft.trim(), onClick: add, style: { marginLeft: 'auto' } },
+                      busy ? t.saving : t.add),
+                  ),
+                ),
 
-          h(ConfigPanel, { config: data.config, t, busy, onSave: saveConfig }),
+                archivedCount > 0
+                  ? h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginBottom: 8 } },
+                      h('button', { className: 'dsus-link muted', onClick: () => setShowArchived((v) => !v) },
+                        showArchived ? t.hideArchived : `${t.showArchived} · ${archivedCount}`))
+                  : null,
+
+                entries.length === 0
+                  ? h('div', { className: 'dsus-empty' }, tab === 'rule' ? t.noRules : t.noMemories)
+                  : h('div', { style: { marginBottom: 16 } },
+                      entries.map((e) => h(EntryRow, {
+                        key: e.id, entry: e, layer: tab, t, busy,
+                        onEdit: edit, onRemove: remove, onArchive: archive, onPromote: promote, onRestore: restore,
+                      }))),
+
+                h(ConfigPanel, { config: data.config, t, busy, onSave: saveConfig }),
+              ),
 
           h('div', { style: { marginTop: 14, fontSize: 11, color: C.textFaint, wordBreak: 'break-all' } },
             `${t.agentPath}: ${data.agentsPath}`),
         ),
 
         notice ? h('div', {
-          style: {
-            position: 'fixed', bottom: 18, left: '50%', transform: 'translateX(-50%)',
-            background: C.ok, color: 'var(--dsw-alias-bg-base, #0a0e13)', padding: '8px 16px', borderRadius: 20, fontSize: 12, zIndex: 9999,
-          },
-        }, notice) : null,
+          className: 'dsus-toast ' + (notice.kind === 'err' ? 'err' : 'ok'),
+          role: 'status', 'aria-live': 'polite',
+        }, notice.msg) : null,
       )
     }
 
+    /**
+     * Turn-tail review card: the newest pending candidate for THIS session, so
+     * a suggestion can be approved right where the turn ended instead of
+     * requiring a trip to settings. Polls the same bridge; isolated per session
+     * by the Host, which reports the most recent top-level session.
+     */
+    /**
+     * Shared poll for the turn-tail surface. Every completed turn mounts one of
+     * these components, so a per-instance interval would hammer the bridge with
+     * one request per turn on screen. One module-level subscription serves all
+     * of them and stops when the last one unmounts.
+     */
+    const nudgeCache = { state: null, timer: null, listeners: new Set() }
+
+    async function nudgeRefresh() {
+      try {
+        const res = await getJson(STATE_URL)
+        nudgeCache.state = res
+      } catch { /* keep the previous snapshot */ }
+      for (const fn of [...nudgeCache.listeners]) {
+        try { fn(nudgeCache.state) } catch { /* ignore */ }
+      }
+    }
+
+    function useNudgeState() {
+      const [state, setState] = useState(nudgeCache.state)
+      useEffect(() => {
+        nudgeCache.listeners.add(setState)
+        if (!nudgeCache.timer) {
+          void nudgeRefresh()
+          nudgeCache.timer = setInterval(() => { void nudgeRefresh() }, 10000)
+        }
+        const onFocus = () => { void nudgeRefresh() }
+        window.addEventListener('focus', onFocus)
+        return () => {
+          nudgeCache.listeners.delete(setState)
+          window.removeEventListener('focus', onFocus)
+          if (nudgeCache.listeners.size === 0 && nudgeCache.timer) {
+            clearInterval(nudgeCache.timer)
+            nudgeCache.timer = null
+          }
+        }
+      }, [])
+      return state
+    }
+
+    /**
+     * Turn-tail review card: the newest pending candidate for THIS session, so
+     * a suggestion can be approved right where the turn ended instead of
+     * requiring a trip to settings. The Host scopes the list to the active
+     * top-level session.
+     */
     function TurnTailNudge(props) {
       const ctx = props?.ctx
-      const [suggestion, setSuggestion] = useState(null)
-      const [busy, setBusy] = useState(false)
-      const [done, setDone] = useState(false)
-      const [confirming, setConfirming] = useState(false)
-      const [claimed, setClaimed] = useState(null)
-
       const t = DICTS[detectLang(ctx || { get: () => undefined })]
+      const shared = useNudgeState()
+      const [local, setLocal] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [hidden, setHidden] = useState({})
+      const [failure, setFailure] = useState(null)
+      const [editing, setEditing] = useState(false)
+      const [draft, setDraft] = useState('')
+      const [draftId, setDraftId] = useState(null)
 
+      const state = local || shared
+      const pending = (state?.pendingCandidates || []).filter((c) => !hidden[c.id])
+      const top = pending[0]
+
+      // Never keep a draft that belongs to a different candidate: the poll can
+      // surface a new one while the editor is open.
       useEffect(() => {
-        if (claimed) return
-        let alive = true
-        const check = async () => {
-          try {
-            const res = await getJson(SUGGESTION_URL)
-            if (alive) setSuggestion(res.suggestion || null)
-          } catch { /* ignore */ }
-        }
-        void check()
-        const timer = setInterval(check, 8000)
-        return () => { alive = false; clearInterval(timer) }
-      }, [claimed])
+        if (!top) { setEditing(false); setDraft(''); setDraftId(null); return }
+        if (draftId && draftId !== top.id) { setEditing(false); setDraft(''); setDraftId(null) }
+      }, [top, draftId])
 
-      useEffect(() => {
-        if (suggestion && !claimed) {
-          setClaimed(suggestion.key)
-          postUpdate({ action: 'nudged', key: suggestion.key }).catch(() => {})
-        }
-      }, [suggestion, claimed])
+      if (!top) return null
 
-      if (!suggestion || done) return null
-
-      const doSave = async () => {
+      const act = async (body) => {
         setBusy(true)
+        setFailure(null)
         try {
-          await postUpdate({
-            action: 'add',
-            layer: suggestion.target === 'rule' ? 'rule' : 'memory',
-            text: suggestion.text,
-            category: suggestion.explicit ? 'feedback' : 'user',
-            scope: suggestion.scope || 'user',
-          })
-          setDone(true)
-        } catch { /* ignore */ }
-        setBusy(false)
+          const res = await postUpdate(body)
+          if (res?.state) {
+            setLocal(res.state)
+            nudgeCache.state = res.state
+          }
+          return { ok: true, result: res?.result }
+        } catch (e) {
+          setFailure(t.saveFailed)
+          return { ok: false, result: null }
+        } finally {
+          setBusy(false)
+        }
       }
-      const onSave = () => {
-        if (suggestion.confirmOnNudge) setConfirming(true)
-        else void doSave()
+      // Hide only after the write really landed — a failed save must leave the
+      // card in place so the user can retry instead of losing the suggestion.
+      const approve = async (id, overrides) => {
+        const res = await act({ action: 'approve', id, ...(overrides || {}) })
+        if (res.ok && isSaved(res.result)) setHidden((h0) => ({ ...h0, [id]: true }))
+        return res
       }
-      const onConfirm = () => { setConfirming(false); void doSave() }
-      const dismiss = async () => {
-        try { await postUpdate({ action: 'dismiss', key: suggestion.key }) } catch { /* ignore */ }
-        setDone(true)
+      const reject = async (id) => {
+        const res = await act({ action: 'reject', id })
+        if (res.ok && res.result?.status === 'updated') setHidden((h0) => ({ ...h0, [id]: true }))
+        else setFailure(t.dismissFailed)
       }
-      // Label by intent (explicit request vs repeated correction), independent
-      // of the storage target (rule/memory) — an explicit "remember X" should
-      // read "You asked to remember", not "Repeated correction detected".
-      const label = suggestion.explicit ? t.suggestionExplicit : t.suggestionBody
 
       return h('div', {
         className: 'dsus-card',
         style: { padding: '10px 14px', margin: '4px 0', fontSize: 12, color: C.textLo },
       },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          h('span', { className: 'dsus-pill brand' }, t.suggestionTitle),
-          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260, color: C.text }, title: suggestion.text },
-            label + suggestion.text),
-          h('button', { className: 'dsus-btn', disabled: busy, onClick: onSave, style: { marginLeft: 'auto', flexShrink: 0 } }, busy ? '…' : t.saveNow),
-          h('button', { className: 'dsus-btn ghost', disabled: busy, onClick: dismiss }, t.dismiss),
+          h('span', { className: 'dsus-pill brand' }, t.nudgeTitle),
+          h('span', { style: { display: 'flex', gap: 4, minWidth: 0, alignItems: 'baseline' } },
+            h('span', { style: { flexShrink: 0 } }, t.nudgeBody),
+            h('span', {
+              style: { color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 280 },
+              title: top.statement,
+            }, top.title || top.statement),
+          ),
+          h('button', { className: 'dsus-btn', disabled: busy, onClick: () => { void approve(top.id) }, style: { marginLeft: 'auto', flexShrink: 0 } },
+            busy ? '…' : t.saveNow),
+          h('button', {
+            className: 'dsus-btn ghost', disabled: busy,
+            onClick: () => {
+              if (editing) { setEditing(false); return }
+              setDraft(top.statement); setDraftId(top.id); setEditing(true)
+            },
+          }, editing ? t.cancel : t.editInline),
+          h('button', { className: 'dsus-btn ghost', disabled: busy, onClick: () => { void reject(top.id) } }, t.dismiss),
         ),
-        confirming
-          ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              h('span', { style: { color: C.text } }, t.confirmSaveQuestion),
-              h('button', { className: 'dsus-btn', disabled: busy, onClick: onConfirm }, busy ? '…' : t.confirm),
-              h('button', { className: 'dsus-btn ghost', disabled: busy, onClick: () => setConfirming(false) }, t.cancel),
+        editing
+          ? h('div', { style: { marginTop: 10 } },
+              h('textarea', {
+                className: 'dsus-field', rows: 3, value: draft,
+                onChange: (e) => setDraft(e.target.value),
+              }),
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 11, color: C.textLo } }, `${t.pendingWhy}: ${top.rationale || t.pendingWhyNone}`),
+                h('button', {
+                  className: 'dsus-btn', disabled: busy || !draft.trim(), style: { marginLeft: 'auto' },
+                  onClick: async () => {
+                    const res = await approve(top.id, { text: draft.trim() })
+                    if (res.ok && isSaved(res.result)) { setEditing(false); setDraft(''); setDraftId(null) }
+                  },
+                }, t.approve),
+              ),
             )
-          : null,
+          : h('div', { className: 'dsus-why', style: { marginTop: 8 } },
+              `${t.pendingWhy}: ${top.rationale || t.pendingWhyNone}`,
+              pending.length > 1 ? h('span', { style: { opacity: 0.75 } }, ` · ${t.nudgeMore.replace('%s', String(pending.length - 1))}`) : null,
+            ),
+        failure ? h('div', { style: { color: C.danger, fontSize: 11, marginTop: 6 } }, failure) : null,
       )
-    }
-
-    function detectLangForSection(sectionCtx) {
-      return detectLang(sectionCtx || { get: () => undefined })
     }
 
     return {
@@ -521,7 +975,7 @@ window.__ModuleLoader__.load({
             name: 'settings.section',
             id: 'dsh-user-standards',
             order: 20,
-            label: () => DICTS[detectLangForSection(ctx)].nav,
+            label: () => DICTS[detectLang(ctx)].nav,
           },
           (props) => h(StandardsSection, { ...props, ctx }),
         ))
@@ -532,6 +986,7 @@ window.__ModuleLoader__.load({
             return h('svg', { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true, style: { display: 'block' } },
               h('path', { d: 'M6 3h9l4 4v14H6z', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinejoin: 'round' }),
               h('path', { d: 'M14 3v5h5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinejoin: 'round' }),
+              h('path', { d: 'M9 13l2 2 4-4', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }),
             )
           },
         ))

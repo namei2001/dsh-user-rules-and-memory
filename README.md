@@ -1,12 +1,12 @@
 # DSH User Standards · 用户习惯与规则
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-2.0.0-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.0-green.svg)](CHANGELOG.md)
 
 > English &nbsp;·&nbsp; [中文](README.zh.md)
 
 A cross-project user-standards plugin for [the agent runtime](http://127.0.0.1:58749) (DSH 0.2.2-rc.3+).
 
-**Rules are hard constraints, injected every session. Memories are soft notes — only an index is injected, and the full text is retrieved on demand. Both can be global (all projects) or project-scoped.**
+**Rules are hard constraints, injected every session. Memories are soft notes — only an index is injected, and the full text is retrieved on demand. Both can be global (all projects) or project-scoped. A semantic judge decides what deserves to last, and nothing is written until you approve it.**
 
 ![Rules are always injected; memories inject only an index and are fetched on demand via recall](docs/preview.svg?v=3)
 
@@ -37,20 +37,31 @@ Mainstream agents (Claude Code / Cursor / WorkBuddy / Windsurf) all strictly sep
 
 ### Three core capabilities
 
-1. **Proactive configuration** — manage rules and memories in separate tabs under **Settings → User standards**, including scope, category, reminder thresholds, defaults, and the memory-index size.
-2. **Conservative reminders** — listens for corrections and explicit intent in user messages; when the same correction reaches the threshold (default 2), it gives a restrained end-of-turn reminder and shows a save chip, with a cooldown to avoid nagging. The target layer (rule/memory) is decided by the user's wording, and the reminder label reflects **intent**, not the storage target.
+1. **Proactive configuration** — manage rules, memories and the pending-review inbox in three tabs under **Settings → User standards**, including scope, category, the judge model, thresholds, defaults, and the memory-index size.
+2. **Semantic judgement, not regex guessing** — when a turn closes, a trimmed snapshot of the turn plus the already-related rules/memories goes to a language model, which returns a structured verdict (worth keeping, action, layer, scope, title, statement, tags, confidence, rationale). The verdict only files a **candidate**; the review card shows the rationale, lets you edit the distilled statement, switch rule/memory and global/project, and — when the candidate would replace an entry — shows a red/green before/after comparison. One-off tasks, small talk and subagent chatter are rejected at the gate before a model is ever called.
 3. **Instant saving** — "remember X" saves as a memory by default; "write to config / rule / from now on" saves immediately as a rule. Manual saving is also available via tool or slash command.
+
+### What is judged, and what is never judged
+
+| Layer | Trigger | Storage | Injection |
+|---|---|---|---|
+| **Rule** | "write to config / from now on / always / mandatory", an accepted candidate | `AGENTS.md` managed block | Whole text, every session |
+| **Memory** | "remember X", an accepted candidate | `user-standards.json` | Title-only index; full text via `user_standards_recall` |
+
+Stage 0 rejects, by source metadata rather than by guessing at the text: any session whose header says `origin: 'subagent'` or `delegationDepth > 0`, any message whose `source.kind` is not `user`, non-chat source forms (instructions/catalog/snapshot/notice/recall), baseline seeds, and machine-generated text. Secrets (`sk-`, `Bearer`, JWTs, long hashes/blobs, `password=…`) are scrubbed before storage, and text that is *only* a secret is refused.
 
 ### Tools and commands
 
 | Entry | Description |
 |---|---|
-| `user_standards_save` | Params: `text`, `layer` (rule\|memory), `scope` (user\|project), `category`, `reason`; infers layer from wording |
-| `user_standards_recall` | Params: `query`, `limit`; finds relevant memories by keyword / token overlap |
+| `user_standards_save` | Params: `text`, `layer` (rule\|memory), `scope` (user\|project), `category`, `kind`, `reason`; infers layer from wording |
+| `user_standards_recall` | Params: `query`, `layer` (any\|rule\|memory), `limit`; mixed Chinese/English ranking with title/tag weighting |
+| `user_standards_review` | Params: `action` (list\|approve\|reject), `id`, `text`, `layer`, `scope`; manages the pending inbox |
 | `/habit-save <text>` | Saves as a rule by default; add `--memory` to save as a memory |
 | `/habit-list` | Lists all rules and memories |
+| `/habit-review` | Lists pending candidates awaiting review |
 
-> Entries added from the global settings page are always `user` scope. For project-specific entries, ask the agent to save them in-session (where the working directory is known) so the current project root is bound automatically.
+> Entries added from the global settings page default to `user` scope; the review card can bind a project scope explicitly.
 
 ## Installation
 
@@ -70,6 +81,11 @@ Do not hand-edit the profile's `cordis.patch.yml`. Once enabled:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `judgeEnabled` | `true` | Run the semantic judge after qualifying turns |
+| `judgeProvider` / `judgeModel` | *(empty)* | Dedicated judge model (scheme B). Empty → reuse the session model at the lowest reasoning effort (scheme A) |
+| `judgeSensitivity` | `balanced` | `conservative` (+0.15 confidence floor) / `balanced` / `aggressive` (−0.20) |
+| `judgeConfidenceThreshold` | `0.65` | Minimum confidence for a candidate to be filed (0–1) |
+| `judgeSkipTrivialTurns` | `true` | Skip turns that produced no tool calls and no conclusion |
 | `nudgesEnabled` | `true` | Master switch for repeated-correction reminders |
 | `repeatThreshold` | `2` | How many times the same correction occurs before suggesting a save (1–10) |
 | `cooldownMinutes` | `30` | Minimum interval between two reminders (0–1440) |
@@ -80,11 +96,25 @@ Do not hand-edit the profile's `cordis.patch.yml`. Once enabled:
 
 ## How it works
 
-1. **Structured state**: `$DSH_HOME/user-standards.json` (v2, migrated from v1 automatically) stores rules, memories, config, observations, and reminder state.
-2. **Rule rendering**: written into a managed block in `AGENTS.md` — `<!-- BEGIN DSH USER STANDARDS ... -->` … `<!-- END DSH USER STANDARDS -->`; only this plugin's block is rewritten, all other content is preserved.
-3. **Automatic injection**: `dsh-agent-instructions` handles injecting `AGENTS.md`; the project root is located by walking up to the nearest `.git`.
-4. **Memory index**: `agent.ctx.systemPrompt.context()` evaluates the index against each session's working directory, so each session only sees the index relevant to its own project.
-5. **Single backend**: the settings page, tools, and commands share one Host store via a same-origin HTTP bridge (`/dsh-user-standards/state|suggestion|update`).
+1. **Structured state**: `$DSH_HOME/user-standards.json` (v3, migrated from v1/v2 automatically) stores rules, memories, candidates, the judge log, and config.
+2. **Stage 0 gate**: `agent/pre-step` and the save tools only admit top-level human turns (`message.source.kind === 'user'`, no `header.origin === 'subagent'`); everything else is dropped with a reason.
+3. **Stage 2 judge**: at `agent/turn-stopping`, the turn is summarized and gated; a qualifying turn is handed to `agent.runMaintenance()` so the model call runs in the true idle phase without blocking or waking a turn. Failures are logged and skipped — the conversation never waits on it.
+4. **Candidates**: the verdict becomes a `pending` candidate bound to its session and project. Nothing touches `AGENTS.md` or the memory store until it is approved.
+5. **Rule rendering**: written into a managed block in `AGENTS.md` — `<!-- BEGIN DSH USER STANDARDS ... -->` … `<!-- END DSH USER STANDARDS -->`; only **active** rules, only this plugin's block, and only when that file's rule signature actually changed.
+6. **Automatic injection**: `dsh-agent-instructions` injects `AGENTS.md`; the project root is located by walking up to the nearest `.git`.
+7. **Memory index**: `agent.ctx.systemPrompt.context()` evaluates a title-only index against each session's working directory.
+8. **Single backend**: the settings page, tools, and commands share one Host store via a same-origin HTTP bridge (`/dsh-user-standards/state|update`), and both routes return the same enriched projection. The settings page reviews every session (`?all=1`); the in-chat card only surfaces the candidate for the session it is rendered in.
+
+## Reviewing candidates
+
+Nothing the judge proposes is written until you approve it. The **Pending** tab (and the in-chat card) shows, for each candidate:
+
+- the **rationale** the judge gave, and its confidence;
+- an **editable** statement — the distillation is a draft, not a verdict;
+- the **layer** (rule / memory) and **scope** (user / project) it will be saved as, plus a project picker when the scope is `project`;
+- a red/green **before → after** comparison when the proposal would update or supersede an existing entry.
+
+Rejecting a candidate is permanent for that turn; approving it is the only path that writes. Archived entries can be restored later, and deleting asks for confirmation first.
 
 ## FAQ
 
@@ -92,7 +122,13 @@ Do not hand-edit the profile's `cordis.patch.yml`. Once enabled:
 A: That's a memory (soft note), not a rule (hard constraint). Dumping everything into AGENTS.md burns the 65,536-byte injection budget and dilutes attention. Memories inject only a one-line index; the agent retrieves the full text with `user_standards_recall` when needed. If you really want a hard constraint, say "from now on / mandatory / write to config".
 
 **Q: How do I add project-specific content?**
-A: Ask the agent to save it in-session with `scope: project`. It walks up to the nearest `.git` as the project root and writes the rule into that project's `AGENTS.md`. The settings page can only add global content.
+A: Ask the agent to save it in-session with `scope: project`, or approve a candidate in the review card with scope set to "project" and pick the path. The plugin walks up to the nearest `.git` as the project root and writes the rule into that project's `AGENTS.md`.
+
+**Q: Does the judge call a model on every turn?**
+A: No. Stage 0 discards anything that is not a real top-level human turn, and the gate only escalates explicit instructions, corrections, or turns where real work concluded (tool calls ≥ 2 or a substantive conclusion). `judgeSkipTrivialTurns` keeps small talk out, and the call runs in the idle phase, so the conversation never waits on it.
+
+**Q: What if the judge model is unavailable?**
+A: The verdict is logged and skipped; nothing is written and the conversation is unaffected. An empty `judgeProvider`/`judgeModel` is not an error — it falls back to the session model at the lowest reasoning effort. It never stalls because a dedicated model is unconfigured.
 
 **Q: After removing the last project rule, does it linger in AGENTS.md?**
 A: No. The plugin tracks every project path it has ever managed and re-renders an empty block on deletion, so deleted rules never remain injected.
@@ -101,13 +137,26 @@ A: No. The plugin tracks every project path it has ever managed and re-renders a
 
 ```text
 dsh-user-standards/
-├── .github/workflows/ci.yml    # CI: syntax + manifest tests + health check
+├── .github/workflows/ci.yml    # CI: syntax + unit tests + health check
 ├── docs/
 │   ├── DETAIL.md               # Plugin detail page (English, single image)
 │   ├── DETAIL.zh.md            # Plugin detail page (Chinese, single image)
 │   └── preview.svg             # Feature diagram (760×400)
 ├── scripts/healthcheck.mjs     # Manifest / locale / docs + live /state health check
-├── tests/manifest.test.mjs     # Static tests, no running Harness required
+├── src/
+│   ├── schema.js               # State shape, limits, migration v1/v2 → v3
+│   ├── gate.js                 # Stage 0 purification, secret scrubbing, turn gating
+│   ├── recall.js               # CJK-bigram + Latin tokenizer and weighted ranking
+│   ├── store.js                # Persistence, AGENTS.md projection, candidates
+│   └── judge.js                # Stage 2 semantic judge (ctx.llm, idle-phase)
+├── tests/
+│   ├── manifest.test.mjs       # Static manifest / locale / docs tests
+│   ├── stage0-gate.test.mjs    # Purification, intent, secret scrubbing
+│   ├── store.test.mjs          # Projection, lifecycle, supersede, migration
+│   ├── recall.test.mjs         # Mixed-language ranking
+│   ├── judge.test.mjs          # Judge contract, degradation, scheduling
+│   ├── eval-set.mjs            # Offline case corpus (positive/negative/subagent)
+│   └── eval.test.mjs           # Runs the corpus through the gate
 ├── .env.example                # Env var template (no real secrets)
 ├── .gitignore
 ├── CHANGELOG.md
@@ -115,15 +164,15 @@ dsh-user-standards/
 ├── LICENSE                     # MIT
 ├── README.md                   # This document (English, primary)
 ├── README.zh.md                # This document (Chinese)
-├── client.js                   # Client half: settings page + conversation chip
-├── index.js                    # Host half: store / tools / commands / HTTP bridge
+├── client.js                   # Client half: three-tab settings page + review card
+├── index.js                    # Host half: composition root (tools/commands/routes)
 ├── cordis.patch.yml            # Bundle insert declaration
 ├── icon.svg                    # Plugin icon (36×36)
 ├── locale/{en,zh}.json
 └── package.json                # Bundle manifest and dsh config
 ```
 
-> Note: this is a JS bundle, not a Python package, so it uses the JS equivalent of a `pyproject.toml` / `src/` layout — `package.json` plays the role of `pyproject.toml`, `index.js` + `client.js` are the sources, with tests in `tests/` and scripts in `scripts/`.
+> Note: this is a JS bundle, not a Python package, so it uses the JS equivalent of a `pyproject.toml` / `src/` layout — `package.json` plays the role of `pyproject.toml`, `index.js` + `client.js` are the entry points over `src/`, with tests in `tests/` and scripts in `scripts/`.
 
 ## Development
 
@@ -133,8 +182,14 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE --check index.js
 & $env:DSH_NODE_EXECUTABLE --check client.js
 
-# Static tests (CI runs these with real Node; this sandbox blocks child-process spawn with EPERM)
-& $env:DSH_NODE_EXECUTABLE --test tests/manifest.test.mjs
+# Unit tests — run each file DIRECTLY. `node --test tests/` spawns one child per
+# file and this sandbox blocks piped child stdio with `Error: spawn EPERM`.
+& $env:DSH_NODE_EXECUTABLE tests/stage0-gate.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/store.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/recall.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/judge.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/eval.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/manifest.test.mjs
 
 # Health check (writes result to scripts/healthcheck.out.txt)
 & $env:DSH_NODE_EXECUTABLE scripts/healthcheck.mjs
@@ -144,4 +199,4 @@ After changes, reload the bundle: set `plugin_manager set_bundle` to `enabled:fa
 
 ## Changelog & License
 
-See [CHANGELOG.md](CHANGELOG.md). Current version: **2.0.0** (rules + memory architecture). Licensed under [MIT](LICENSE).
+See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.0** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).

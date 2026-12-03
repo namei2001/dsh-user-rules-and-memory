@@ -1,18 +1,20 @@
 {
   "name": "@local/dsh-user-standards",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "Durable, cross-project user standards for DeepSeek Harness: proactive settings, conservative nudge reminders, and one-click save from any project.",
+  "description": "Durable, cross-project user standards for DeepSeek Harness: purified capture, semantic judgement of what is worth keeping, reviewable candidates, and always-injected rules.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./src/*": "./src/*",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "client.js",
+    "src",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
@@ -25,6 +27,10 @@
     "CONTRIBUTING.md",
     "LICENSE"
   ],
+  "scripts": {
+    "test": "node --test tests/",
+    "healthcheck": "node scripts/healthcheck.mjs"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

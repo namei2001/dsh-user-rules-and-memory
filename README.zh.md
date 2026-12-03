@@ -1,12 +1,12 @@
 # DSH 用户习惯与规则 · User Standards
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-2.0.0-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.0-green.svg)](CHANGELOG.md)
 
 > [English](README.md) &nbsp;·&nbsp; 中文
 
 一个用于 [DeepSeek Harness](http://127.0.0.1:58749)（DSH 0.2.2-rc.3+）的跨项目用户习惯与规则插件。
 
-**规则是强约束，每次会话都注入；记忆是软参考，只注入索引、按需检索。两者都可以是全局（所有项目）或项目专属。**
+**规则是强约束，每次会话都注入；记忆是软参考，只注入索引、按需检索。两者都可以是全局（所有项目）或项目专属。由语义评判器判断什么值得长期沉淀，且任何写入都要你确认后才落盘。**
 
 ![功能预览：左侧规则卡片、右侧记忆卡片、底部作用域标签](docs/preview.svg?v=3)
 
@@ -37,20 +37,31 @@ DSH 本身**没有**用户习惯 / 记忆配置：没有 `MEMORY.md` / `SOUL.md`
 
 ### 三项核心能力
 
-1. **主动配置**——「设置 → 用户习惯与规则」分栏管理规则与记忆，含作用域、分类、提醒阈值、默认值、记忆索引条数。
-2. **合理提醒**——监听用户消息中的纠正与显式意图；同一纠正达到阈值（默认 2 次）时，在回合末给出克制提醒并显示保存 chip，带冷却时间避免打扰。目标层（规则/记忆）由用户措辞决定，提醒文案按**意图**标注而非存储目标。
+1. **主动配置**——「设置 → 用户习惯与规则」分「规则 / 记忆 / 待审核」三栏管理，含作用域、分类、评判模型、阈值、默认值、记忆索引条数。
+2. **语义评判，而非正则猜测**——回合结束时，把裁剪后的回合快照与已相关的规则/记忆一起交给语言模型，返回结构化裁决（是否值得沉淀、动作、层次、作用域、标题、提炼陈述、标签、置信度、理由）。裁决只生成**候选**；审核卡片展示理由，允许编辑提炼陈述、切换规则/记忆与全局/项目，若该候选会取代既有条目则展示红色旧值 / 绿色新值对照。一次性任务、闲聊、子代理汇报在门控阶段就被拦下，根本不会调用模型。
 3. **即时保存**——「记住 X」默认存为记忆；「写入配置 / 规则 / 以后都」立即存为规则。可通过工具或斜杠命令手动保存。
+
+### 评判什么，什么永远不被评判
+
+| 层次 | 触发 | 存储 | 注入方式 |
+|---|---|---|---|
+| **规则** | 「写入配置 / 以后都 / 强制」，或候选被批准 | `AGENTS.md` 托管块 | 每会话注入全文 |
+| **记忆** | 「记住 X」，或候选被批准 | `user-standards.json` | 只注入标题索引；全文用 `user_standards_recall` 取回 |
+
+Stage 0 依据来源元数据（而不是猜测文本）拒绝：会话头声明 `origin: 'subagent'` 或 `delegationDepth > 0`、`source.kind` 不是 `user`、非聊天来源形态（instructions/catalog/snapshot/notice/recall）、baseline 种子消息，以及机器生成文本。密钥（`sk-`、`Bearer`、JWT、长哈希/长串、`password=…`）在入库前被脱敏，且「只有密钥」的文本直接拒收。
 
 ### 工具与命令
 
 | 入口 | 说明 |
 |---|---|
-| `user_standards_save` | 参数：`text`、`layer`（rule\|memory）、`scope`（user\|project）、`category`、`reason`；自动从措辞推断 layer |
-| `user_standards_recall` | 参数：`query`、`limit`；按关键词 / 词元重合查找相关记忆 |
+| `user_standards_save` | 参数：`text`、`layer`（rule\|memory）、`scope`（user\|project）、`category`、`kind`、`reason`；自动从措辞推断 layer |
+| `user_standards_recall` | 参数：`query`、`layer`（any\|rule\|memory）、`limit`；中英混合检索，标题/标签加权 |
+| `user_standards_review` | 参数：`action`（list\|approve\|reject）、`id`、`text`、`layer`、`scope`；管理待审核收件箱 |
 | `/habit-save <内容>` | 默认存为规则；加 `--memory` 存为记忆 |
 | `/habit-list` | 列出全部规则与记忆 |
+| `/habit-review` | 列出待审核候选 |
 
-> 全局设置页添加的内容始终为 `user` 作用域；项目专属内容请在会话中由 Agent 保存（此时工作目录已知），以自动绑定当前项目根。
+> 全局设置页添加的内容默认 `user` 作用域；审核卡片可显式指定项目作用域。
 
 ## 安装
 
@@ -70,6 +81,11 @@ plugin_manager install_bundle { target: "<本目录的绝对路径>" }
 
 | 键 | 默认值 | 含义 |
 |---|---|---|
+| `judgeEnabled` | `true` | 对符合条件的回合运行语义评判器 |
+| `judgeProvider` / `judgeModel` | *(空)* | 专用评判模型（方案 B）。留空则复用当前会话模型的最低推理强度（方案 A） |
+| `judgeSensitivity` | `balanced` | `conservative`（阈值 +0.15）/ `balanced` / `aggressive`（−0.20） |
+| `judgeConfidenceThreshold` | `0.65` | 生成候选所需的最低置信度（0–1） |
+| `judgeSkipTrivialTurns` | `true` | 跳过既无工具调用也无结论的回合 |
 | `nudgesEnabled` | `true` | 重复纠正提醒总开关 |
 | `repeatThreshold` | `2` | 同一纠正出现几次后给出保存建议（1–10） |
 | `cooldownMinutes` | `30` | 两次提醒之间的最小间隔（0–1440） |
@@ -80,11 +96,25 @@ plugin_manager install_bundle { target: "<本目录的绝对路径>" }
 
 ## 工作原理
 
-1. **结构化状态**：`$DSH_HOME/user-standards.json`（v2，自动从 v1 迁移）保存规则、记忆、配置、观察与提醒状态。
-2. **规则渲染**：写入 `AGENTS.md` 的托管块 `<!-- BEGIN DSH USER STANDARDS ... -->` … `<!-- END DSH USER STANDARDS -->`；只重写本插件的块，其他内容原样保留。
-3. **自动注入**：`dsh-agent-instructions` 负责注入 `AGENTS.md`；项目根通过向上查找 `.git` 定位。
-4. **记忆索引**：`agent.ctx.systemPrompt.context()` 按会话工作目录动态求值，每个会话只看到与本项目相关的索引。
-5. **统一后端**：设置页、工具、命令共用同一 Host store，通过同源 HTTP 桥（`/dsh-user-standards/state|suggestion|update`）通信。
+1. **结构化状态**：`$DSH_HOME/user-standards.json`（v3，自动从 v1/v2 迁移）保存规则、记忆、候选、评判日志与配置。
+2. **Stage 0 门控**：`agent/pre-step` 与保存工具只接受顶层人类回合（`message.source.kind === 'user'`，且 `header.origin !== 'subagent'`），其余按来源直接丢弃并记录原因。
+3. **Stage 2 评判**：在 `agent/turn-stopping` 汇总并门控该回合；符合条件的回合交给 `agent.runMaintenance()`，在真正的空闲阶段调用模型——既不阻塞、也不会唤醒回合。失败只记录并跳过，对话永不等待它。
+4. **候选**：裁决变成绑定该会话与项目的 `pending` 候选。在它被批准之前，`AGENTS.md` 与记忆库都不会被触碰。
+5. **规则渲染**：写入 `AGENTS.md` 的托管块 `<!-- BEGIN DSH USER STANDARDS ... -->` … `<!-- END DSH USER STANDARDS -->`；只写 `active` 规则、只重写本插件的块，且仅当该文件的规则签名确实变化时才重写。
+6. **自动注入**：`dsh-agent-instructions` 负责注入 `AGENTS.md`；项目根通过向上查找 `.git` 定位。
+7. **记忆索引**：`agent.ctx.systemPrompt.context()` 按会话工作目录动态求值，只注入标题索引。
+8. **统一后端**：设置页、工具、命令共用同一 Host store，通过同源 HTTP 桥（`/dsh-user-standards/state|update`）通信，两个路由返回同一份投影。设置页审核**所有会话**（`?all=1`），对话内的卡片只显示当前会话的候选。
+
+## 审核候选
+
+评判器提出的内容在你批准之前一律不落盘。**待审核**标签页（以及对话内的卡片）会展示每条候选的：
+
+- 评判器给出的**推荐理由**与置信度；
+- **可编辑**的陈述——提炼结果只是草稿，不是判决；
+- 将要保存的**层级**（规则 / 记忆）与**作用域**（用户 / 项目），作用域为 `project` 时可选择项目路径；
+- 若该提案会更新或取代已有条目，则提供红色**旧**、绿色**新**的前后对比。
+
+拒绝只影响这一次提案且不可撤销；批准是唯一会真正写盘的路径。已归档的条目之后可以恢复，删除前会先确认。
 
 ## 常见问题
 
@@ -92,7 +122,13 @@ plugin_manager install_bundle { target: "<本目录的绝对路径>" }
 A：这是记忆（软参考），不是规则（强约束）。全部塞进 AGENTS.md 会烧掉 65,536 字节注入预算并稀释注意力。记忆只注入一行索引，Agent 需要时用 `user_standards_recall` 取全文。若确实要强约束，说「以后都 / 强制 / 写入配置」即可。
 
 **Q：项目专属内容怎么加？**
-A：在会话中让 Agent 保存并指定 `scope: project`。它会向上找 `.git` 作为项目根，把规则写进该项目的 `AGENTS.md`。设置页只能加全局内容。
+A：在会话中让 Agent 指定 `scope: project` 保存，或在审核卡片里把作用域切到「项目」并选择路径。插件会向上找 `.git` 作为项目根，把规则写进该项目的 `AGENTS.md`。
+
+**Q：评判器每个回合都会调模型吗？**
+A：不会。Stage 0 先丢掉所有非顶层人类回合；门控只升级显式指令、纠偏、以及确有结论的回合（工具调用 ≥ 2 或结论实质）。`judgeSkipTrivialTurns` 挡掉闲聊，且调用发生在空闲阶段，对话不会等它。
+
+**Q：评判模型不可用会怎样？**
+A：记录后跳过，不写任何东西，也不影响对话。`judgeProvider` / `judgeModel` 留空不算错误——自动回落到会话模型的最低推理强度，绝不会因为「没配专用模型」而停摆。
 
 **Q：删除最后一条项目规则后，AGENTS.md 里还留着吗？**
 A：不会。插件记录所有曾托管过的项目路径，删除后重新渲染为空块，不会残留已删除的规则。
@@ -101,13 +137,26 @@ A：不会。插件记录所有曾托管过的项目路径，删除后重新渲�
 
 ```text
 dsh-user-standards/
-├── .github/workflows/ci.yml    # CI：语法检查 + manifest 测试 + 健康检查
+├── .github/workflows/ci.yml    # CI：语法检查 + 单元测试 + 健康检查
 ├── docs/
 │   ├── DETAIL.md               # 插件详情页（英文，单图）
 │   ├── DETAIL.zh.md            # 插件详情页（中文，单图）
 │   └── preview.svg             # 功能预览图（760×400）
 ├── scripts/healthcheck.mjs     # 清单 / 本地化 / 文档 + 在线 /state 健康检查
-├── tests/manifest.test.mjs     # 无需运行 Harness 的静态测试
+├── src/
+│   ├── schema.js               # 状态结构、限额、v1/v2 → v3 迁移
+│   ├── gate.js                 # Stage 0 净化、密钥脱敏、回合门控
+│   ├── recall.js               # 中英分词（CJK bigram + 拉丁词）与加权排序
+│   ├── store.js                # 持久化、AGENTS.md 投影、候选生命周期
+│   └── judge.js                # Stage 2 语义评判（ctx.llm，空闲阶段）
+├── tests/
+│   ├── manifest.test.mjs       # 静态清单 / 本地化 / 文档测试
+│   ├── stage0-gate.test.mjs    # 净化、意图、密钥脱敏
+│   ├── store.test.mjs          # 投影、生命周期、取代、迁移
+│   ├── recall.test.mjs         # 中英混合排序
+│   ├── judge.test.mjs          # 评判契约、降级、调度
+│   ├── eval-set.mjs            # 离线用例集（正例/负例/子代理）
+│   └── eval.test.mjs           # 用门控跑完整个用例集
 ├── .env.example                # 环境变量模板（无真实密钥）
 ├── .gitignore
 ├── CHANGELOG.md
@@ -115,15 +164,15 @@ dsh-user-standards/
 ├── LICENSE                     # MIT
 ├── README.md                   # 本文档（英文，主版本）
 ├── README.zh.md                # 本文档（中文）
-├── client.js                   # Client 半：设置页 + 会话提醒 chip
-├── index.js                    # Host 半：store / 工具 / 命令 / HTTP 桥
+├── client.js                   # Client 半：三栏设置页 + 审核卡片
+├── index.js                    # Host 半：组合根（工具/命令/路由）
 ├── cordis.patch.yml            # bundle 插入声明
 ├── icon.svg                    # 插件图标（36×36）
 ├── locale/{en,zh}.json
 └── package.json                # bundle 清单与 dsh 配置
 ```
 
-> 说明：这是一个 JS bundle 而非 Python 包，因此采用与 `pyproject.toml` / `src/` layout 等价的 JS 布局——`package.json` 承担 `pyproject.toml` 的角色，`index.js` + `client.js` 即源码，测试在 `tests/`，脚本在 `scripts/`。
+> 说明：这是一个 JS bundle 而非 Python 包，因此采用与 `pyproject.toml` / `src/` layout 等价的 JS 布局——`package.json` 承担 `pyproject.toml` 的角色，`index.js` + `client.js` 是 `src/` 之上的入口，测试在 `tests/`，脚本在 `scripts/`。
 
 ## 开发
 
@@ -133,8 +182,14 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE --check index.js
 & $env:DSH_NODE_EXECUTABLE --check client.js
 
-# 静态测试（CI 用真实 Node 运行；本沙箱禁止子进程 spawn，会报 EPERM）
-& $env:DSH_NODE_EXECUTABLE --test tests/manifest.test.mjs
+# 单元测试——请逐个文件直接运行。`node --test tests/` 会为每个文件 spawn 子进程，
+# 本沙箱禁止管道式子进程 stdio，会报 `Error: spawn EPERM`。
+& $env:DSH_NODE_EXECUTABLE tests/stage0-gate.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/store.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/recall.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/judge.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/eval.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/manifest.test.mjs
 
 # 健康检查（结果写入 scripts/healthcheck.out.txt）
 & $env:DSH_NODE_EXECUTABLE scripts/healthcheck.mjs
@@ -144,4 +199,4 @@ $env:ELECTRON_RUN_AS_NODE='1'
 
 ## 变更记录与许可证
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**2.0.0**（规则 + 记忆架构）。许可证：[MIT](LICENSE)。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.0**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。

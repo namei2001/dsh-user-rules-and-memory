@@ -17,7 +17,10 @@ jobs:
         run: |
           node --check index.js
           node --check client.js
-      - name: Manifest and locale tests
-        run: node --test tests/manifest.test.mjs
+          for f in src/*.js; do node --check "$f"; done
+      - name: Unit tests
+        # One process for all files. (In an agent sandbox that blocks piped
+        # child stdio, run each test file directly instead — see README.)
+        run: node --test tests/
       - name: Package metadata sanity
         run: node scripts/healthcheck.mjs --offline
