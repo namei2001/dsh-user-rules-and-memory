@@ -44,7 +44,7 @@ import { admitMessage, gateTurn, isOnlyRedacted, messageText, pickUserMessage, s
 import { rank } from './src/recall.js'
 import { judgeTurn, resolveJudgeTarget, scheduleJudge, summarizeTurn } from './src/judge.js'
 
-export const VERSION = '3.0.2'
+export const VERSION = '3.0.3'
 
 // REQUIRED: every service this plugin touches must be declared, or activation
 // fails with `cannot get property "<service>" without inject`.
@@ -237,6 +237,36 @@ export function apply(ctx) {
     }
   }
 
+  // Authoritative capture point. `agent/pre-step` looks like the natural place
+  // to read the human's words, but its `messages` are the batch CLAIMED FROM
+  // THE INBOX FOR ONE STEP — only a turn's first step claims the queued turn,
+  // every later step claims just next-step injections and arrives empty. So a
+  // multi-step turn routinely had no line to capture and fell back to
+  // `summarizeTurn` on the whole session. `agent/inbox/claimed` fires once per
+  // message with the turn that owns it, before the claiming step is dispatched,
+  // which gives the same content plus the turn number the stop boundary reports.
+  track(ctx.on('agent/inbox/claimed', (payload) => {
+    try {
+      const agent = payload?.agent
+      const message = payload?.message
+      if (!agent || !message) return
+      // Liveness marker so a live profile can prove this event is delivered:
+      // without it, "capture never fired" and "the runtime never sent it" look
+      // identical from the settings page.
+      noteLiveness(store, 'claimed-hit')
+      // Same Stage 0 gate as everywhere else: a subagent session, a system
+      // message, an injected context block or a machine-generated report is
+      // refused here exactly as it is refused in pre-step.
+      if (!admitMessage({ session: agent?.session, message }).ok) return
+      const text = messageText(message)
+      if (!text.trim()) return
+      const key = agentKey(agent)
+      turnBuffers.set(key, { userText: text, turn: payload?.turn, via: 'claimed' })
+    } catch {
+      // never break the loop
+    }
+  }))
+
   track(ctx.on('agent/pre-step', async (payload, next) => {
     // Capture the user's own words for the turn. Waterfall listeners must
     // return next(), which we always do — observation must never gate a step.
@@ -257,28 +287,41 @@ export function apply(ctx) {
         const key = agentKey(agent)
         const text = messageText(admittedMessage)
         const buffer = turnBuffers.get(key) || {}
-        turnBuffers.set(key, { ...buffer, userText: text, turn: payload?.turn })
-      } else if (Array.isArray(payload?.messages) && payload.messages.length > 0) {
-        // The capture missed although the step carried messages. Record why, or
-        // the turn-stopping stage can only report the weaker `user-text-fallback`
-        // without saying whether the source gate rejected the human's line or the
-        // line simply was not in this step's list.
-        const sample = payload.messages.slice(0, 3).map((m) => ({
-          kind: m?.source?.kind || null,
-          form: m?.source?.form || null,
-          baseline: Boolean(m?.source?.baseline),
-          admit: admitMessage({ session, message: m }).reason || 'ok',
-        }))
-        void store.logTrace({
-          at: new Date().toISOString(),
-          ok: false,
-          stage: 'capture',
-          reason: 'pre-step-no-user-message',
-          messages: payload.messages.length,
-          origin: session?.header?.origin || null,
-          depth: session?.header?.delegationDepth ?? null,
-          sample,
-        })
+        // Never let a later step downgrade a capture that already belongs to
+        // this turn: the inbox claim is the human's actual submission, while a
+        // pre-step batch may also carry injected context that merely passes the
+        // source gate.
+        if (buffer.userText && buffer.turn === payload?.turn) return next()
+        turnBuffers.set(key, { ...buffer, userText: text, turn: payload?.turn, via: buffer.via || 'pre-step' })
+      } else {
+        // Nothing to capture from this step's batch. Report it only when the
+        // turn has no capture yet, otherwise a normal continuation step would
+        // bury the one case that matters. `batch` separates the two shapes:
+        // an empty batch is the ordinary continuation, a rejected batch means
+        // the gate refused something that was actually submitted.
+        const key = agentKey(agent)
+        const buffer = turnBuffers.get(key) || {}
+        if (!(buffer.userText && buffer.turn === payload?.turn)) {
+          const list = Array.isArray(payload?.messages) ? payload.messages : []
+          void store.logTrace({
+            at: new Date().toISOString(),
+            ok: false,
+            stage: 'capture',
+            reason: 'pre-step-no-user-message',
+            step: payload?.step ?? null,
+            turn: payload?.turn ?? null,
+            messages: list.length,
+            batch: list.length === 0 ? 'empty' : 'rejected',
+            origin: session?.header?.origin || null,
+            depth: session?.header?.delegationDepth ?? null,
+            sample: list.slice(0, 3).map((m) => ({
+              kind: m?.source?.kind || null,
+              form: m?.source?.form || null,
+              baseline: Boolean(m?.source?.baseline),
+              admit: admitMessage({ session, message: m }).reason || 'ok',
+            })),
+          })
+        }
       }
     } catch {
       // never break the loop
@@ -293,9 +336,20 @@ export function apply(ctx) {
       const key = agentKey(agent)
       noteLiveness(store, 'turn-stopping-hit')
 
+      // Consume the capture synchronously, together with the turn number it
+      // belongs to. `agent/turn-stopping` does not fire for every turn — it is
+      // skipped when the inbox still holds next-step input and never runs for an
+      // aborted turn — so the buffer can outlive its turn. Judging a stale
+      // previous-turn line would file the wrong content, so a capture from a
+      // different turn is discarded instead of reused.
+      const captured = turnBuffers.get(key) || {}
+      turnBuffers.delete(key)
+      const buffered = payload?.turn === undefined || captured.turn === undefined || captured.turn === payload.turn
+        ? captured
+        : {}
+
       // ---- explicit-intent reminders (cheap, unchanged from v2) --------
       void (async () => {
-        const buffered = turnBuffers.get(key) || {}
         const userText = buffered.userText || ''
         const intent = gateTurn({ userText })
         if (intent.trigger) await remindForIntent(agent, intent, userText, ctx, store)
@@ -303,8 +357,6 @@ export function apply(ctx) {
 
       // ---- Stage 2: asynchronous semantic judgement -------------------
       void (async () => {
-        const buffered = turnBuffers.get(key) || {}
-        turnBuffers.delete(key)
         const state = await store.ensure()
         // Every early exit records WHY. Without this, "no candidate appeared"
         // is indistinguishable between a disabled judge, a turn that never met

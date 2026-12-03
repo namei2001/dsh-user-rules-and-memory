@@ -116,6 +116,12 @@ export function messageText(message) {
  * index 0 filed a reminder as "what the user asked" — the last admissible
  * message is the one the user actually just typed.
  *
+ * A message can also PASS the source gate while carrying no text at all (an
+ * empty steer, an attachment-only note). Picking it blanked the capture and
+ * silently pushed the whole turn onto the weaker `summarizeTurn` fallback, so
+ * admission here additionally requires real text. This does not loosen Stage 0:
+ * every candidate still has to clear `admitMessage`.
+ *
  * @param {{session?: object, messages?: unknown[]}} input
  * @returns {unknown|null}
  */
@@ -123,7 +129,9 @@ export function pickUserMessage({ session, messages } = {}) {
   const list = Array.isArray(messages) ? messages : []
   let picked = null
   for (const message of list) {
-    if (admitMessage({ session, message }).ok) picked = message
+    if (!admitMessage({ session, message }).ok) continue
+    if (!messageText(message).trim()) continue
+    picked = message
   }
   return picked
 }

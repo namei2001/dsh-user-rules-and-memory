@@ -95,6 +95,22 @@ test('pickUserMessage tolerates a missing message list', () => {
   assert.equal(pickUserMessage({ messages: undefined }), null)
 })
 
+test('pickUserMessage skips an admitted but empty human message', () => {
+  // A steered/queued message can clear the source gate while carrying no text
+  // at all. Picking it blanked the capture even though a real line was present,
+  // which pushed the whole turn onto the weaker summarizeTurn fallback.
+  const empty = { role: 'user', content: [{ type: 'text', text: '   ' }], source: { kind: 'user' } }
+  const human = userMsg('以后注释只写事实')
+  const picked = pickUserMessage({ session: {}, messages: [empty, human] })
+  assert.equal(picked, human, 'the empty message must not win the capture')
+  assert.equal(messageText(picked).trim(), '以后注释只写事实')
+})
+
+test('pickUserMessage reports null when every admitted message is empty', () => {
+  const empty = { role: 'user', content: [{ type: 'text', text: '' }], source: { kind: 'user' } }
+  assert.equal(pickUserMessage({ session: {}, messages: [empty] }), null)
+})
+
 test('rejects machine-generated text that survives the source filter', () => {
   const cases = [
     '<system-reminder>\nfoo\n</system-reminder>',

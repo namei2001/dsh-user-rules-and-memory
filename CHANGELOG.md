@@ -6,6 +6,46 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project does not yet follow Semantic Versioning strictly; `3.0.0` marks the
 purified-capture + semantic-judge + review-gate architecture change.
 
+## [3.0.3] — 2026-12-03
+
+Fixes the `user-text-fallback` that survived 3.0.2, and closes the lifecycle hole
+that let a capture outlive its turn.
+
+### Fixed
+- **Capture read the wrong message list.** `agent/pre-step` looks like the natural
+  place to read the human's words, but its `messages` are the batch *claimed from
+  the inbox for one step*. The runtime claims only the queued turn message on a
+  turn's **first** step (`dsh-agent-loop/src/inbox.ts` `claim()`), so every later
+  step arrives with an empty batch and the capture found nothing — after which
+  Stage 2 fell back to `summarizeTurn(session.deriveMessages())`, i.e. the whole
+  session history, which can hand the judge a stale or unrelated user line. The
+  capture now subscribes to `agent/inbox/claimed` (`{agent, message, turn}`,
+  emitted before the claiming step is dispatched), which carries the same content
+  *plus* the turn number the stop boundary reports. `agent/pre-step` stays as a
+  backup and can no longer downgrade a claim that already belongs to the same turn.
+- **A capture could leak into the next turn.** `turnBuffers.delete()` sat after the
+  awaits of the detached Stage 2 block, but `agent/turn-stopping` is skipped when
+  the inbox still holds next-step input and never fires for an aborted turn. The
+  buffer is now read *and* deleted synchronously at listener entry, and a capture
+  whose `turn` differs from the closing turn is discarded rather than reused.
+- **A blank admitted message could win the capture.** `pickUserMessage` now also
+  skips a message whose text is empty/whitespace, so a cleared steer or an
+  attachment-only note cannot set the capture to `''` and force the fallback.
+  This does not loosen Stage 0 — every candidate still clears `admitMessage`.
+
+### Added
+- Trace reason `claimed-hit` (`stage: 'listener'`, throttled to once per 5
+  minutes) so a live profile can distinguish "the capture event never arrived"
+  from "it arrived and the gate refused it".
+- `stage: 'capture'` now records the empty batch too (`batch: 'empty' | 'rejected'`,
+  plus `step`/`turn`), but only when the turn has no capture yet — an ordinary
+  continuation step no longer buries the one case that matters.
+- `tests/capture.test.mjs` — four integration tests over the real `apply()` that
+  drive the inbox claim, the pre-step waterfall and the stop boundary together:
+  a claim is captured without the fallback, a continuation step cannot erase it,
+  a dropped stop boundary cannot leak it into the next turn, and a subagent claim
+  is still refused.
+
 ## [3.0.2] — 2026-12-03
 
 Real-machine acceptance round: long-entry splitting, and a diagnostic for the

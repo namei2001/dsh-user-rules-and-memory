@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-user-standards",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "private": true,
   "type": "module",
   "description": "Durable, cross-project user standards for DeepSeek Harness: purified capture, semantic judgement of what is worth keeping, reviewable candidates, and always-injected rules.",
