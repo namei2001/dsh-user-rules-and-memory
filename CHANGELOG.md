@@ -6,6 +6,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project does not yet follow Semantic Versioning strictly; `3.0.0` marks the
 purified-capture + semantic-judge + review-gate architecture change.
 
+## [3.0.6] — 2026-12-04
+
+Tightens the review card: the source line is readable, the title is resolved live
+when the snapshot is empty, and repeated rows are gone.
+
+### Fixed
+- **The id fallback rendered as "未命名会话 (session-)".** `sessionId` is
+  `session-<uuid>`, so `String(id).slice(0, 8)` returned the *prefix*, not the
+  uuid: the label named nothing at all. The prefix is stripped first and the first
+  uuid group is shown (`未命名会话 (c53280bb)`), and a candidate with neither title
+  nor id now renders no source line instead of an empty one.
+- **Titles captured as empty stayed empty forever.** A candidate's title is
+  snapshotted at creation, but titles are folded from the session log and the
+  generator may not have produced one yet when the turn closes — the live
+  candidates were all `sessionTitle: null` for exactly that reason. The projection
+  now re-reads the title through `readTitleForSession()` (live `sessions.get(id)` →
+  `sessionTitle.get()`), falling back to the snapshot, so an open conversation's
+  card shows the real title as soon as one exists.
+
+### Changed
+- **The card states each fact once.** The header no longer repeats the layer and
+  scope as pills — both are editable in the select row below, and the pills went
+  stale as soon as the user switched a select. The header keeps the title, the
+  confidence, and a replacement marker labelled by intent ("更新已有" /
+  "替换旧条目") instead of printing the raw `action` enum.
+- **One path line instead of two.** The chosen project was echoed a second time as
+  `<label>: <name>` beside its own select, and a project-scoped card also printed
+  the working directory next to the project root — the same string in the common
+  case. A project candidate now shows `所属项目` only; a user candidate shows
+  `工作目录` only; the blocking `projectRequired` hint still appears when no root is
+  chosen.
+
+### Added
+- `tests/card-display.test.mjs` grew to 5 tests: the id fallback carries real
+  entropy and never renders a bare `session-`, a candidate without id or title
+  renders no source line, the layer/scope are named exactly once, and no echo of
+  the selected project survives.
+
 ## [3.0.5] — 2026-12-04
 
 Fixes the review card's "source session", which displayed a filesystem path, and

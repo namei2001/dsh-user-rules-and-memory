@@ -141,6 +141,8 @@ window.__ModuleLoader__.load({
         pendingFromUntitled: '未命名会话',
         pendingLocation: '工作目录',
         pendingProject: '所属项目',
+        actionUpdate: '更新已有',
+        actionSupersede: '替换旧条目',
         approve: '保存',
         reject: '忽略',
         approved: '已保存到用户习惯与规则。',
@@ -243,6 +245,8 @@ window.__ModuleLoader__.load({
         pendingFromUntitled: 'Untitled session',
         pendingLocation: 'Working directory',
         pendingProject: 'Project',
+        actionUpdate: 'Updates an entry',
+        actionSupersede: 'Replaces an entry',
         approve: 'Save',
         reject: 'Dismiss',
         approved: 'Saved to user standards.',
@@ -508,17 +512,37 @@ window.__ModuleLoader__.load({
       // The footer promises "source session", so it must show a SESSION — never a
       // filesystem path. Titles are snapshotted when the candidate is created;
       // older candidates have none, so a shortened session id is the fallback.
-      const shortSession = candidate.sessionId ? String(candidate.sessionId).slice(0, 8) : ''
+      //
+      // The id arrives as `session-<uuid>`: slicing the raw string would yield
+      // the literal "session-" and tell the user nothing. Drop the prefix, then
+      // keep the first uuid group.
+      const bareSession = String(candidate.sessionId || '').replace(/^session-/, '')
+      const shortSession = bareSession ? bareSession.split('-')[0].slice(0, 8) : ''
       const sessionLabel = candidate.sessionTitle
         || (shortSession ? `${t.pendingFromUntitled} (${shortSession})` : '')
 
+      // One path line, labelled by what it actually is, and never both: a
+      // project-scoped candidate shows the root it will land in, while a user
+      // candidate shows where the work happened. Printing the working directory
+      // next to the project root repeated the same string in the common case.
+      const contextPath = scope === 'project' ? (projectPath || resolvedPath) : (candidate.cwd || '')
+      const contextLabel = scope === 'project' ? t.pendingProject : t.pendingLocation
+
       return h('div', { className: 'dsus-entry cand' },
+        // Header carries identity only. The layer and scope used to be repeated
+        // here as pills, but both are editable in the row below — showing them
+        // twice invited a stale pill after the user switched the select.
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
           h('span', { className: 'dsus-pill brand' }, candidate.title || t.pendingTitle),
-          h('span', { className: 'dsus-pill' }, `${t.layers[layer] || layer}`),
-          h('span', { className: 'dsus-pill' + (scope === 'user' ? ' brand' : '') }, t.scopes[scope]),
           typeof candidate.confidence === 'number'
             ? h('span', { className: 'dsus-pill' }, `${t.pendingConfidence} ${Math.round(candidate.confidence * 100)}%`)
+            : null,
+          // A replacement deserves a marker at a glance; everything else is a
+          // plain new entry and needs none. Labelled by intent, not by the raw
+          // `action` enum, which would surface English in a Chinese UI.
+          replacing
+            ? h('span', { className: 'dsus-pill warn' },
+                candidate.action === 'update' ? t.actionUpdate : t.actionSupersede)
             : null,
         ),
 
@@ -570,9 +594,11 @@ window.__ModuleLoader__.load({
                     style: { width: 220 }, onChange: (e) => setProjectPath(e.target.value),
                   }))
             : null,
-          scope === 'project'
-            ? h('span', { style: { fontSize: 11, color: canApprove ? C.textFaint : C.danger } },
-                canApprove ? `${t.projectPick}: ${baseName(projectPath)}` : t.projectRequired)
+          // The select already displays the chosen root, so repeating it as
+          // "选择项目: <name>" beside it was pure noise. Only the blocking
+          // condition is worth a line.
+          scope === 'project' && !projectPath
+            ? h('span', { style: { fontSize: 11, color: C.danger } }, t.projectRequired)
             : null,
         ),
 
@@ -592,15 +618,9 @@ window.__ModuleLoader__.load({
               ? h('span', { style: { color: C.textLo, overflowWrap: 'anywhere' } },
                   `${t.pendingFrom}: ${sessionLabel}`)
               : null,
-            // Where the work happened is context, not identity: it is labelled
-            // as a working directory and sits with the project, not as "session".
-            candidate.cwd
-              ? h('span', { style: { color: C.textFaint, overflowWrap: 'anywhere' } },
-                  `${t.pendingLocation}: ${candidate.cwd}`)
-              : null,
-            scope === 'project' && projectPath
-              ? h('span', { style: { color: C.textFaint, overflowWrap: 'anywhere' } },
-                  `${t.pendingProject}: ${projectPath}`)
+            contextPath
+              ? h('span', { style: { color: C.textFaint, overflowWrap: 'anywhere' }, title: contextPath },
+                  `${contextLabel}: ${contextPath}`)
               : null,
           ),
           h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 10 } },

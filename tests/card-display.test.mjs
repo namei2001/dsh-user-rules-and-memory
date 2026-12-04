@@ -271,16 +271,29 @@ test('the card shows the session title, not the working directory, as its source
   assert.match(locationLine, /default-workspace/)
 })
 
-test('a candidate without a title falls back to a short session id', async () => {
+test('a candidate without a title falls back to a usable short session id', async () => {
   const { renderPendingTab } = await loadClient()
   const tree = await renderPendingTab([candidate({ sessionTitle: null })])
   const shown = texts(tree)
 
   const sourceLine = shown.find((t) => t.startsWith('来源会话'))
   assert.ok(sourceLine, 'the source line is still rendered')
-  assert.match(sourceLine, /未命名会话 \(session-/, 'an id fallback marks itself as untitled')
+  // The id is `session-<uuid>`: slicing the raw string produced the literal
+  // "session-", which identified nothing. The fallback must carry real entropy.
+  assert.ok(!/\(session-\)/.test(sourceLine), 'the fallback must never render a bare "session-" prefix')
+  assert.match(sourceLine, /未命名会话 \(c53280bb\)/, 'the first uuid group identifies the conversation')
   assert.ok(!sourceLine.includes('default-workspace'), 'the cwd is still not used as the source')
   assert.ok(sourceLine.length < 60, 'a short id prefix, not the full uuid')
+})
+
+test('a candidate with neither title nor session id shows no source line at all', async () => {
+  const { renderPendingTab } = await loadClient()
+  const tree = await renderPendingTab([candidate({ sessionTitle: null, sessionId: null })])
+  const shown = texts(tree)
+
+  // A label with nothing usable behind it is worse than no label.
+  assert.ok(!shown.some((t) => t.startsWith('来源会话')), 'no empty 来源会话 line')
+  assert.ok(!shown.some((t) => t.includes('未命名会话')), 'no untitled placeholder without an id')
 })
 
 test('project scope names the resolved project, never a bare cwd', async () => {
@@ -298,4 +311,21 @@ test('project scope names the resolved project, never a bare cwd', async () => {
   assert.match(projectLine, /my-repo/)
   assert.ok(!projectLine.includes('packages'),
     'the resolved root is shown, not the nested working directory')
+  // One path line only: the working directory sat right next to the project
+  // root and repeated the same string in the common case.
+  assert.ok(!shown.some((t) => t.startsWith('工作目录')), 'the cwd is not repeated beside the project root')
+})
+
+test('the card states each fact once: no pill duplicating an editable select', async () => {
+  const { renderPendingTab } = await loadClient()
+  const tree = await renderPendingTab([candidate({ layer: 'rule', scope: 'user' })])
+  const shown = texts(tree)
+
+  // The layer and scope appear as the selects' own options; a header pill
+  // repeated them and went stale the moment the user switched the select.
+  assert.equal(shown.filter((t) => t === '规则（始终注入）').length, 1, 'the layer is named once')
+  assert.equal(shown.filter((t) => t === '全局（所有项目）').length, 1, 'the scope is named once')
+  // The chosen project used to be echoed as "<label>: <name>" beside its own
+  // select; that echo is gone, so no line starts with the project label.
+  assert.ok(!shown.some((t) => /^选择项目:|^所属项目:/.test(t)), 'no echo of the selected project')
 })

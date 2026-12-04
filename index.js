@@ -44,7 +44,7 @@ import { admitMessage, gateTurn, isOnlyRedacted, messageText, pickUserMessage, s
 import { rank } from './src/recall.js'
 import { judgeTurn, resolveJudgeTarget, scheduleJudge, summarizeTurn } from './src/judge.js'
 
-export const VERSION = '3.0.5'
+export const VERSION = '3.0.6'
 
 // REQUIRED: every service this plugin touches must be declared, or activation
 // fails with `cannot get property "<service>" without inject`.
@@ -711,7 +711,7 @@ export function apply(ctx) {
       const state = await store.publicState()
       const allPending = state.candidates
         .filter((c) => c.status === 'pending')
-        .map((c) => decorateCandidate(c, state))
+        .map((c) => decorateCandidate(c, state, ctx))
       // Strict match: a card belongs to exactly one conversation. `sessionId`
       // empty (the all-sessions view) yields none here and the Client reads
       // `pendingAll` instead, so a card can never fall back to the full backlog.
@@ -913,16 +913,46 @@ function stripRememberCue(text) {
 // ---- client actions --------------------------------------------------------
 
 /**
+ * Read the CURRENT title of a session id, for sessions that are still live.
+ *
+ * The title captured when the candidate was created is the durable snapshot, but
+ * it is often empty at that moment: titles are folded from the session log, and
+ * the provider that generates them may not have produced one yet when the turn
+ * closes. Resolving again at projection time gives the settings page a real
+ * title once the session has one, while a candidate whose session is already
+ * closed keeps its snapshot.
+ *
+ * Optional on both hops: the plugin must keep working when `sessions` or
+ * `sessionTitle` are absent. Never throws.
+ */
+function readTitleForSession(ctx, sessionId) {
+  try {
+    if (!sessionId) return null
+    // `ctx.get` resolves without declaring a dependency, so the plugin still
+    // activates on a runtime that has no session store.
+    const sessions = ctx?.get?.('sessions')
+    if (!sessions || typeof sessions.get !== 'function') return null
+    const session = sessions.get(sessionId)
+    if (!session) return null
+    return readSessionTitle(ctx, { session })
+  } catch {
+    return null
+  }
+}
+
+/**
  * Attach what the review card needs to render a decision: the statement, why
  * the judge proposed it, and — for update/supersede — the text it would replace
  * so the user can compare before confirming.
  */
-function decorateCandidate(candidate, state) {
+function decorateCandidate(candidate, state, ctx) {
   const layer = candidate.layer === 'rule' ? 'rule' : 'memory'
   const pool = layer === 'rule' ? (state?.rules || []) : (state?.memories || [])
   const target = candidate.targetId ? pool.find((e) => e.id === candidate.targetId) : null
   return {
     ...candidate,
+    // Snapshot first (it survives a closed session), live lookup second.
+    sessionTitle: candidate.sessionTitle || readTitleForSession(ctx, candidate.sessionId) || null,
     layer,
     scope: candidate.scope === 'project' ? 'project' : 'user',
     // Pre-3.0.5 candidates carry no `projectPath`; resolving here keeps the

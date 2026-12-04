@@ -1,6 +1,6 @@
 # DSH User Standards · 用户习惯与规则
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.5-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.6-green.svg)](CHANGELOG.md)
 
 > English &nbsp;·&nbsp; [中文](README.zh.md)
 
@@ -127,9 +127,11 @@ Nothing the judge proposes is written until you approve it. The **Pending** tab 
 
 The footer labels three different things instead of conflating them:
 
-- **来源会话 / From session** — the conversation's title, snapshotted when the candidate was created from the `sessionTitle` service. Older candidates have no snapshot and show a shortened session id marked 未命名会话 / Untitled session; a filesystem path is never used as a session.
-- **工作目录 / Working directory** — the turn's raw `cwd`, which is context, not identity.
-- **所属项目 / Project** — the *resolved* project root a `project`-scoped entry will be written to. It is produced by `resolveProjectPath()`, which walks up through `findProjectRoot()` looking for `.git`, so a candidate captured in `repo/packages/app` lands in `repo/AGENTS.md`. The picker offers resolved roots only.
+- **来源会话 / From session** — the conversation's title. It is snapshotted from the `sessionTitle` service when the candidate is created, and re-read through `sessions.get(id)` at projection time when the snapshot is empty (titles are folded from the session log, so one may not exist yet when the turn closes). A candidate with no snapshot falls back to the **first uuid group of its session id** (e.g. `Untitled session (c53280bb)`) — never a bare `session-` prefix — and a candidate with neither title nor id shows no source line at all. A filesystem path is never used as a session.
+- **工作目录 / Working directory** — the turn's raw `cwd`, which is context, not identity. Shown only for `user`-scoped candidates.
+- **所属项目 / Project** — the *resolved* project root a `project`-scoped entry will be written to. It is produced by `resolveProjectPath()`, which walks up through `findProjectRoot()` looking for `.git`, so a candidate captured in `repo/packages/app` lands in `repo/AGENTS.md`. The picker offers resolved roots only. Shown only for `project`-scoped candidates, never alongside the working directory.
+
+Every fact appears once: the layer and scope are expressed only by their selects (no duplicate header pills that could disagree after a switch), and the chosen project is not echoed beside its own picker.
 
 Rejecting a candidate is permanent for that turn; approving it is the only path that writes. Archived entries can be restored later, and deleting asks for confirmation first.
 
@@ -239,4 +241,4 @@ After changes, reload the bundle: set `plugin_manager set_bundle` to `enabled:fa
 
 ## Changelog & License
 
-See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.5** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).
+See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.6** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).

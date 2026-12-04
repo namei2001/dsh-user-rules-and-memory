@@ -1,6 +1,6 @@
 # DSH 用户习惯与规则 · User Standards
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.5-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.6-green.svg)](CHANGELOG.md)
 
 > [English](README.md) &nbsp;·&nbsp; 中文
 
@@ -127,9 +127,11 @@ plugin_manager install_bundle { target: "<本目录的绝对路径>" }
 
 卡片底部把三件不同的事分开标注，不再混为一谈：
 
-- **来源会话**——该会话的标题，在生成候选时从 `sessionTitle` 服务快照保存。3.0.5 之前的旧候选没有快照，会显示截短的会话 ID 并标注「未命名会话」；文件系统路径永远不会被当成会话。
-- **工作目录**——该回合原始的 `cwd`，属于上下文，不是身份。
-- **所属项目**——`project` 作用域最终会写入的项目根路径；由 `resolveProjectPath()` 经 `findProjectRoot()` 向上查找 `.git` 得到，因此在 `repo/packages/app` 里产生的候选会落到 `repo/AGENTS.md`。选择器只提供解析后的项目根。
+- **来源会话**——该会话的标题。生成候选时会从 `sessionTitle` 服务快照保存，投影时若快照为空还会用 `sessions.get(id)` 再读一次（标题是从会话日志折叠出来的，回合结束那一刻可能还没生成）。旧候选没有快照时回退为**会话 ID 的首个 uuid 段**（如 `未命名会话 (c53280bb)`），绝不出现只有 `session-` 前缀的残缺值；既无标题也无 ID 时整行不显示。文件系统路径永远不会被当成会话。
+- **工作目录**——该回合原始的 `cwd`，属于上下文，不是身份。仅当作用域为 `user` 时展示。
+- **所属项目**——`project` 作用域最终会写入的项目根路径；由 `resolveProjectPath()` 经 `findProjectRoot()` 向上查找 `.git` 得到，因此在 `repo/packages/app` 里产生的候选会落到 `repo/AGENTS.md`。选择器只提供解析后的项目根。仅当作用域为 `project` 时展示，不再与工作目录同时出现。
+
+卡片上每类信息只出现一次：层级与作用域只由下拉框表达（不再在头部重复徽标，避免切换后徽标与下拉不一致），选择器旁也不再复述已选项目。
 
 拒绝只影响这一次提案且不可撤销；批准是唯一会真正写盘的路径。已归档的条目之后可以恢复，删除前会先确认。
 
@@ -239,4 +241,4 @@ $env:ELECTRON_RUN_AS_NODE='1'
 
 ## 变更记录与许可证
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.5**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.6**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。
