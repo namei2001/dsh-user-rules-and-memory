@@ -6,6 +6,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project does not yet follow Semantic Versioning strictly; `3.0.0` marks the
 purified-capture + semantic-judge + review-gate architecture change.
 
+## [3.0.4] — 2026-12-04
+
+Fixes the cross-session review card: a candidate filed in one conversation's
+project showed up inside a different project's conversation.
+
+### Fixed
+- **A card belonged to whoever ran last, not to the conversation it sat in.**
+  The Host resolved "the current session" from `activeSessions`, a single global
+  slot that `noteActiveSession()` overwrites on every `agent/pre-step` of *any*
+  session. Every open conversation therefore queried the session that most
+  recently ran a step. The card now names its own conversation, and the session
+  id comes from the slot's standard props: `conversation.chat.turnTail` is
+  `scope: 'session'`, so its props include `sessionId` (`SessionStandardProps` in
+  `@deepseek-ai/dsh-client-ui-session`). `TurnTailOwnerProps` itself carries only
+  `{turn, seq, openFile}` — which is why the plugin had missed the id entirely.
+- **A candidate with no session matched every session.** `pendingCandidates()`
+  and the Host projection both read `(!sessionId || !c.sessionId || c.sessionId ===
+  sessionId)`. That made an orphan candidate (filed when an agent had no session
+  id) visible in every project forever, and made a query with no session id
+  return the whole backlog. Both now match strictly, and an unknown session
+  yields nothing — a card fails closed rather than showing a wrong suggestion.
+- **The card and the settings page now read different fields.** The settings page
+  is the all-sessions view and reads `pendingAll`; the card reads the strictly
+  scoped `pendingCandidates`. Previously both read the loose list, so fixing one
+  would have emptied the other.
+- **One poll served every conversation.** The turn-tail poll was a single
+  module-level cache keyed by nothing, so two open conversations rendered cards
+  from the same snapshot. The cache is now keyed by session id: one interval per
+  session, serving all of that session's mounted turns and stopping when its last
+  one unmounts. Writes from the card also pin `sessionId`, so the projection it
+  gets back stays scoped to itself.
+
+### Added
+- `tests/isolation.test.mjs` — five integration tests that drive the real
+  `apply()` and call the HTTP bridge the way the card does: own-session only,
+  orphan candidates unreachable, `?all=1` still reaches everything, an unknown
+  session sees nothing, and switching sessions switches the card.
+
 ## [3.0.3] — 2026-12-03
 
 Fixes the `user-text-fallback` that survived 3.0.2, and closes the lifecycle hole

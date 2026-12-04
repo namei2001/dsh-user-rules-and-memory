@@ -1,6 +1,6 @@
 # DSH 用户习惯与规则 · User Standards
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.3-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.4-green.svg)](CHANGELOG.md)
 
 > [English](README.md) &nbsp;·&nbsp; 中文
 
@@ -103,7 +103,16 @@ plugin_manager install_bundle { target: "<本目录的绝对路径>" }
 5. **规则渲染**：写入 `AGENTS.md` 的托管块 `<!-- BEGIN DSH USER STANDARDS ... -->` … `<!-- END DSH USER STANDARDS -->`；只写 `active` 规则、只重写本插件的块，且仅当该文件的规则签名确实变化时才重写。
 6. **自动注入**：`dsh-agent-instructions` 负责注入 `AGENTS.md`；项目根通过向上查找 `.git` 定位。
 7. **记忆索引**：`agent.ctx.systemPrompt.context()` 按会话工作目录动态求值，只注入标题索引。
-8. **统一后端**：设置页、工具、命令共用同一 Host store，通过同源 HTTP 桥（`/dsh-user-standards/state|update`）通信，两个路由返回同一份投影。设置页审核**所有会话**（`?all=1`），对话内的卡片只显示当前会话的候选。
+8. **统一后端**：设置页、工具、命令共用同一 Host store，通过同源 HTTP 桥（`/dsh-user-standards/state|update`）通信，两个路由返回同一份投影。设置页审核**所有会话**（`?all=1`），对话内的卡片带上自己的 `?sessionId=`，拿到的是严格隔离的列表。
+
+## 会话隔离
+
+对话内的卡片只属于一个会话。`conversation.chat.turnTail` 槽位是 `scope: 'session'`，因此标准 props 里带有 `sessionId` —— 卡片带上它，只渲染归属于该会话的候选。它**不**依赖 Host 的"当前会话"：那是一个全局槽位，任何会话跑完一步都会覆盖它，正是"某项目的卡片串到别的项目"的成因。
+
+两个值得知道的推论：
+
+- 由没有会话 id 的 agent 记下的候选不属于任何会话，因此不会出现在对话卡片里；它仍然可以在设置页的全会话视图中看到。
+- 卡片的轮询按会话 id 分别缓存，两个打开着的会话各自持有独立的快照与 10 秒计时器，各自在最后一个挂载的回合卸载时停止。
 
 ## 审核候选
 
@@ -171,7 +180,9 @@ dsh-user-standards/
 │   ├── recall.test.mjs         # 中英混合排序
 │   ├── judge.test.mjs          # 评判契约、降级、调度
 │   ├── eval-set.mjs            # 离线用例集（正例/负例/子代理）
-│   └── eval.test.mjs           # 用门控跑完整个用例集
+│   ├── eval.test.mjs           # 用门控跑完整个用例集
+│   ├── capture.test.mjs        # inbox 领取采集链路与回合生命周期
+│   └── isolation.test.mjs      # 跨会话审核卡隔离（走 HTTP 桥）
 ├── .env.example                # 环境变量模板（无真实密钥）
 ├── .gitignore
 ├── CHANGELOG.md
@@ -205,6 +216,8 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE tests/judge.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/eval.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/manifest.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/capture.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/isolation.test.mjs
 
 # 健康检查（结果写入 scripts/healthcheck.out.txt）
 & $env:DSH_NODE_EXECUTABLE scripts/healthcheck.mjs
@@ -214,4 +227,4 @@ $env:ELECTRON_RUN_AS_NODE='1'
 
 ## 变更记录与许可证
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.3**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.4**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。

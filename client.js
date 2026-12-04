@@ -797,7 +797,10 @@ window.__ModuleLoader__.load({
         onClick: () => { setTab(key); setDraft('') },
       }, label)
 
-      const pending = data?.pendingCandidates || []
+      // The settings page is the all-sessions view: it reads `pendingAll`,
+      // because `pendingCandidates` is now strictly one conversation's list and
+      // comes back empty for the `?all=1` request.
+      const pending = data?.pendingAll || data?.pendingCandidates || []
       const pool = !data ? [] : (tab === 'rule' ? data.rules : data.memories) || []
       const inactiveCount = pool.filter((e) => e.status && e.status !== 'active').length
 
@@ -928,63 +931,86 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Turn-tail review card: the newest pending candidate for THIS session, so
-     * a suggestion can be approved right where the turn ended instead of
-     * requiring a trip to settings. Polls the same bridge; isolated per session
-     * by the Host, which reports the most recent top-level session.
+     * Shared poll for the turn-tail surface, keyed BY SESSION. Every completed
+     * turn mounts one of these components, so a per-instance interval would
+     * hammer the bridge with one request per turn on screen; but a single
+     * module-level subscription shared by every conversation was the other
+     * mistake — two sessions render different cards from the same snapshot.
+     * One poll per session id serves all of that session's mounted turns and
+     * stops when its last one unmounts.
      */
-    /**
-     * Shared poll for the turn-tail surface. Every completed turn mounts one of
-     * these components, so a per-instance interval would hammer the bridge with
-     * one request per turn on screen. One module-level subscription serves all
-     * of them and stops when the last one unmounts.
-     */
-    const nudgeCache = { state: null, timer: null, listeners: new Set() }
+    const nudgeCaches = new Map()
 
-    async function nudgeRefresh() {
-      try {
-        const res = await getJson(STATE_URL)
-        nudgeCache.state = res
-      } catch { /* keep the previous snapshot */ }
-      for (const fn of [...nudgeCache.listeners]) {
-        try { fn(nudgeCache.state) } catch { /* ignore */ }
+    function nudgeCacheFor(sessionId) {
+      const key = sessionId || ''
+      let cache = nudgeCaches.get(key)
+      if (!cache) {
+        cache = { state: null, timer: null, listeners: new Set() }
+        nudgeCaches.set(key, cache)
       }
+      return cache
     }
 
-    function useNudgeState() {
-      const [state, setState] = useState(nudgeCache.state)
+    function stateUrlFor(sessionId) {
+      return sessionId
+        ? `${STATE_URL}?sessionId=${encodeURIComponent(sessionId)}`
+        : STATE_URL
+    }
+
+    async function nudgeRefresh(sessionId) {
+      const cache = nudgeCacheFor(sessionId)
+      try {
+        const res = await getJson(stateUrlFor(sessionId))
+        cache.state = res
+      } catch { /* keep the previous snapshot */ }
+      for (const fn of [...cache.listeners]) {
+        try { fn(cache.state) } catch { /* ignore */ }
+      }
+      return cache.state
+    }
+
+    function useNudgeState(sessionId) {
+      const cache = nudgeCacheFor(sessionId)
+      const [state, setState] = useState(cache.state)
       useEffect(() => {
-        nudgeCache.listeners.add(setState)
+        const live = nudgeCacheFor(sessionId)
+        live.listeners.add(setState)
         // Always refresh on subscribe: a card mounted by a new turn must show
         // current server state, not the snapshot the previous turn cached.
-        void nudgeRefresh()
-        if (!nudgeCache.timer) {
-          nudgeCache.timer = setInterval(() => { void nudgeRefresh() }, 10000)
+        void nudgeRefresh(sessionId)
+        if (!live.timer) {
+          live.timer = setInterval(() => { void nudgeRefresh(sessionId) }, 10000)
         }
-        const onFocus = () => { void nudgeRefresh() }
+        const onFocus = () => { void nudgeRefresh(sessionId) }
         window.addEventListener('focus', onFocus)
         return () => {
-          nudgeCache.listeners.delete(setState)
+          live.listeners.delete(setState)
           window.removeEventListener('focus', onFocus)
-          if (nudgeCache.listeners.size === 0 && nudgeCache.timer) {
-            clearInterval(nudgeCache.timer)
-            nudgeCache.timer = null
+          if (live.listeners.size === 0 && live.timer) {
+            clearInterval(live.timer)
+            live.timer = null
           }
         }
-      }, [])
+      }, [sessionId])
       return state
     }
 
     /**
      * Turn-tail review card: the newest pending candidate for THIS session, so
      * a suggestion can be approved right where the turn ended instead of
-     * requiring a trip to settings. The Host scopes the list to the active
-     * top-level session.
+     * requiring a trip to settings.
      */
     function TurnTailNudge(props) {
       const ctx = props?.ctx
       const t = DICTS[detectLang(ctx || { get: () => undefined })]
-      const shared = useNudgeState()
+      // The slot is session-scoped, so the standard props carry the id of the
+      // conversation this card is rendered in. It is the ONLY trustworthy
+      // identity here: the Host's "active session" is a single global slot that
+      // whichever session last ran a step overwrites, which is exactly how a
+      // card from one project surfaced in another. Without an id the card shows
+      // nothing — a wrong suggestion is worse than a missing one.
+      const sessionId = props?.sessionId || ''
+      const shared = useNudgeState(sessionId)
       const [local, setLocal] = useState(null)
       const [busy, setBusy] = useState(false)
       const [hidden, setHidden] = useState({})
@@ -997,7 +1023,9 @@ window.__ModuleLoader__.load({
       // write: `local` never expires, so preferring it would freeze this turn's
       // card on the first candidate it ever saw and hide every later one.
       const state = shared || local
-      const pending = (state?.pendingCandidates || []).filter((c) => !hidden[c.id])
+      const pending = sessionId
+        ? (state?.pendingCandidates || []).filter((c) => !hidden[c.id] && c.sessionId === sessionId)
+        : []
       const top = pending[0]
 
       // Never keep a draft that belongs to a different candidate: the poll can
@@ -1013,10 +1041,12 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setFailure(null)
         try {
-          const res = await postUpdate(body)
+          // Pin the write to this conversation so the projection the Host sends
+          // back is scoped to it, not to whichever session ran last.
+          const res = await postUpdate(sessionId ? { ...body, sessionId } : body)
           if (res?.state) {
             setLocal(res.state)
-            nudgeCache.state = res.state
+            nudgeCacheFor(sessionId).state = res.state
           }
           return { ok: true, result: res?.result }
         } catch (e) {

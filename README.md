@@ -1,6 +1,6 @@
 # DSH User Standards · 用户习惯与规则
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.3-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.4-green.svg)](CHANGELOG.md)
 
 > English &nbsp;·&nbsp; [中文](README.zh.md)
 
@@ -103,7 +103,16 @@ Do not hand-edit the profile's `cordis.patch.yml`. Once enabled:
 5. **Rule rendering**: written into a managed block in `AGENTS.md` — `<!-- BEGIN DSH USER STANDARDS ... -->` … `<!-- END DSH USER STANDARDS -->`; only **active** rules, only this plugin's block, and only when that file's rule signature actually changed.
 6. **Automatic injection**: `dsh-agent-instructions` injects `AGENTS.md`; the project root is located by walking up to the nearest `.git`.
 7. **Memory index**: `agent.ctx.systemPrompt.context()` evaluates a title-only index against each session's working directory.
-8. **Single backend**: the settings page, tools, and commands share one Host store via a same-origin HTTP bridge (`/dsh-user-standards/state|update`), and both routes return the same enriched projection. The settings page reviews every session (`?all=1`); the in-chat card only surfaces the candidate for the session it is rendered in.
+8. **Single backend**: the settings page, tools, and commands share one Host store via a same-origin HTTP bridge (`/dsh-user-standards/state|update`), and both routes return the same enriched projection. The settings page reviews every session (`?all=1`); the in-chat card asks for its own `?sessionId=` and gets a strictly scoped list.
+
+## Session isolation
+
+The in-chat card belongs to exactly one conversation. The `conversation.chat.turnTail` slot is `scope: 'session'`, so its standard props carry `sessionId` — the card sends that id and renders only candidates filed under it. It does **not** rely on the Host's "active session", which is a single global slot that whichever session last ran a step overwrites; using that was how a card from one project surfaced in another.
+
+Two consequences worth knowing:
+
+- A candidate filed by an agent that had no session id matches nobody and therefore never appears in a conversation. It stays visible in the settings page, where the all-sessions view lists every pending candidate.
+- Card polling is keyed by session id, so two open conversations keep separate caches and separate 10-second timers; each stops when its last mounted turn unmounts.
 
 ## Reviewing candidates
 
@@ -171,7 +180,9 @@ dsh-user-standards/
 │   ├── recall.test.mjs         # Mixed-language ranking
 │   ├── judge.test.mjs          # Judge contract, degradation, scheduling
 │   ├── eval-set.mjs            # Offline case corpus (positive/negative/subagent)
-│   └── eval.test.mjs           # Runs the corpus through the gate
+│   ├── eval.test.mjs           # Runs the corpus through the gate
+│   ├── capture.test.mjs        # Inbox-claim capture chain, turn lifecycle
+│   └── isolation.test.mjs      # Cross-session review-card isolation (HTTP bridge)
 ├── .env.example                # Env var template (no real secrets)
 ├── .gitignore
 ├── CHANGELOG.md
@@ -205,6 +216,8 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE tests/judge.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/eval.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/manifest.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/capture.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/isolation.test.mjs
 
 # Health check (writes result to scripts/healthcheck.out.txt)
 & $env:DSH_NODE_EXECUTABLE scripts/healthcheck.mjs
@@ -214,4 +227,4 @@ After changes, reload the bundle: set `plugin_manager set_bundle` to `enabled:fa
 
 ## Changelog & License
 
-See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.3** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).
+See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.4** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).

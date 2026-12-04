@@ -310,6 +310,49 @@ test('applyCandidate is the single write path and honours overrides', async () =
   await rm(project, { recursive: true, force: true })
 })
 
+test('a candidate without a session id belongs to nobody', async () => {
+  const home = await tmpHome()
+  const store = new StandardsStore(home)
+  // A judge run from an agent that had no session id files a candidate with
+  // `sessionId: null`. It used to match EVERY session, which is how a card from
+  // one project surfaced in another.
+  const orphan = makeCandidate(
+    { worthy: true, action: 'create', layer: 'memory', scope: 'user', statement: '孤儿候选', confidence: 0.9 },
+    { sessionId: null, trigger: 'correction' },
+  )
+  await store.addCandidate(orphan)
+
+  assert.equal((await store.pendingCandidates('sess-a')).length, 0, 'a null session must not match a real one')
+  assert.equal((await store.pendingCandidates('sess-b')).length, 0)
+  // Ask for nothing, get nothing: the card must fail closed instead of
+  // returning the whole backlog when its session is unknown.
+  assert.equal((await store.pendingCandidates('')).length, 0, 'an unknown session sees no candidates')
+  assert.equal((await store.pendingCandidates(undefined)).length, 0)
+  // The settings page does not use this method — it reads every pending entry
+  // from publicState(), so the all-session view still works.
+  const state = await store.ensure()
+  assert.equal(state.candidates.filter((c) => c.status === 'pending').length, 1)
+  await rm(home, { recursive: true, force: true })
+})
+
+test('pendingCandidates keeps each session to its own card', async () => {
+  const home = await tmpHome()
+  const store = new StandardsStore(home)
+  const judged = (statement) => ({
+    worthy: true, action: 'create', layer: 'memory', scope: 'user', statement, confidence: 0.9,
+  })
+  await store.addCandidate(makeCandidate(judged('会话一的候选'), { sessionId: 'sess-1' }))
+  await store.addCandidate(makeCandidate(judged('会话二的候选'), { sessionId: 'sess-2' }))
+
+  const one = await store.pendingCandidates('sess-1')
+  const two = await store.pendingCandidates('sess-2')
+  assert.deepEqual(one.map((c) => c.sessionId), ['sess-1'])
+  assert.deepEqual(two.map((c) => c.sessionId), ['sess-2'])
+  assert.equal(one[0].statement, '会话一的候选')
+  assert.equal(two[0].statement, '会话二的候选')
+  await rm(home, { recursive: true, force: true })
+})
+
 test('applyCandidate rejects an empty override instead of writing junk', async () => {
   const home = await tmpHome()
   const store = new StandardsStore(home)

@@ -44,7 +44,7 @@ import { admitMessage, gateTurn, isOnlyRedacted, messageText, pickUserMessage, s
 import { rank } from './src/recall.js'
 import { judgeTurn, resolveJudgeTarget, scheduleJudge, summarizeTurn } from './src/judge.js'
 
-export const VERSION = '3.0.3'
+export const VERSION = '3.0.4'
 
 // REQUIRED: every service this plugin touches must be declared, or activation
 // fails with `cannot get property "<service>" without inject`.
@@ -708,7 +708,10 @@ export function apply(ctx) {
       const allPending = state.candidates
         .filter((c) => c.status === 'pending')
         .map((c) => decorateCandidate(c, state))
-      const mine = allPending.filter((c) => !sessionId || !c.sessionId || c.sessionId === sessionId)
+      // Strict match: a card belongs to exactly one conversation. `sessionId`
+      // empty (the all-sessions view) yields none here and the Client reads
+      // `pendingAll` instead, so a card can never fall back to the full backlog.
+      const mine = sessionId ? allPending.filter((c) => c.sessionId === sessionId) : []
       return {
         ...state,
         pendingCandidates: mine,
@@ -724,9 +727,14 @@ export function apply(ctx) {
         const url = new URL(req?.url || '/', 'http://localhost')
         // `?all=1` is for the settings page, which must be able to reach
         // candidates filed by any session; the turn-tail card always wants
-        // only the current one.
+        // only the current one and passes `?sessionId=` explicitly.
         const all = url.searchParams.get('all') === '1'
-        const sessionId = all ? '' : (url.searchParams.get('sessionId') || activeSessions.id || '')
+        const asked = url.searchParams.get('sessionId') || ''
+        // `activeSessions` is only a last resort for clients that cannot name
+        // their session. It is one global slot overwritten by whichever session
+        // last ran a step, so trusting it over an explicit id was how a card
+        // from one project appeared in another.
+        const sessionId = all ? '' : (asked || activeSessions.id || '')
         return json(await projectState(sessionId))
       },
     }))

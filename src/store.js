@@ -698,10 +698,20 @@ export class StandardsStore {
     }, { touchRules: false })
   }
 
+  /**
+   * Pending candidates for ONE conversation.
+   *
+   * The match is strict on purpose. It used to accept `!c.sessionId` as "belongs
+   * to everyone", which leaked a candidate from one project into every other
+   * conversation: a candidate stored without a session (an agent that had none
+   * at the time) or a query with no session at all returned the whole backlog.
+   * A review card must fail closed — an unknown session sees nothing — while
+   * the settings page asks for the all-session view explicitly.
+   */
   async pendingCandidates(sessionId) {
     const s = await this.ensure()
-    return s.candidates.filter((c) => c.status === 'pending'
-      && (!sessionId || !c.sessionId || c.sessionId === sessionId))
+    if (!sessionId) return []
+    return s.candidates.filter((c) => c.status === 'pending' && c.sessionId === sessionId)
   }
 
   /**
