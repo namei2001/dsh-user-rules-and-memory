@@ -95,6 +95,19 @@ export function samePath(a, b) {
 }
 
 /**
+ * Resolve a requested project path to the project ROOT.
+ *
+ * `path.resolve('')` silently means "the process cwd", which is how an entry
+ * could be filed under a directory that `renderManagedBlock` never matches.
+ * An empty request is therefore rejected instead of defaulted.
+ */
+export async function resolveProjectPath(requested) {
+  const wanted = String(requested || '').trim()
+  if (!wanted) return null
+  return findProjectRoot(wanted)
+}
+
+/**
  * Render the AGENTS.md managed block for one target file.
  *
  * `scope === 'project'` MUST be paired with a `projectPath`: without it every
@@ -376,11 +389,14 @@ export class StandardsStore {
       // Projects this store has ever written to, plus any project a pending
       // candidate remembers — the review UI needs a pickable path when the
       // user switches a candidate from user scope to project scope.
+      // Only resolved project roots are offered: a candidate's raw `cwd` may be
+      // a nested working directory that `renderManagedBlock` would never match,
+      // so it belongs in the "location" line, not in the picker.
       projects: [...new Set([
         ...(s.projectPaths || []),
         ...s.rules.map((r) => r.projectPath).filter(Boolean),
         ...s.memories.map((m) => m.projectPath).filter(Boolean),
-        ...s.candidates.map((c) => c.cwd).filter(Boolean),
+        ...s.candidates.map((c) => c.projectPath).filter(Boolean),
       ])].sort(),
     }
   }
@@ -401,7 +417,7 @@ export class StandardsStore {
     const clean = normalizeText(text)
     if (!clean) return { status: 'empty' }
     const scope = normalizeScope(options.scope)
-    const projectPath = scope === 'project' ? path.resolve(options.projectPath || '') : null
+    const projectPath = scope === 'project' ? await resolveProjectPath(options.projectPath) : null
     if (scope === 'project' && !projectPath) return { status: 'no-project' }
 
     return this.mutate((s) => {
@@ -474,7 +490,7 @@ export class StandardsStore {
     const clean = normalizeText(text)
     if (!clean) return { status: 'empty' }
     const scope = normalizeScope(options.scope)
-    const projectPath = scope === 'project' ? path.resolve(options.projectPath || '') : null
+    const projectPath = scope === 'project' ? await resolveProjectPath(options.projectPath) : null
     if (scope === 'project' && !projectPath) return { status: 'no-project' }
 
     return this.mutate((s) => {
@@ -733,9 +749,16 @@ export class StandardsStore {
     const text = normalizeText(overrides.text != null ? overrides.text : candidate.statement)
     if (!text) return { status: 'empty' }
 
-    const projectPath = scope === 'project'
-      ? path.resolve(overrides.projectPath || candidate.cwd || '')
-      : null
+    // Resolve to the project ROOT, not the raw cwd: `renderManagedBlock` and
+    // `visibleTo` match a project entry with `samePath(e.projectPath, root)`,
+    // so storing a nested working directory would write a rule that never
+    // injects anywhere. `findProjectRoot` falls back to its input, so a plain
+    // directory (no `.git`) keeps the path the user actually chose.
+    let projectPath = null
+    if (scope === 'project') {
+      const requested = overrides.projectPath || candidate.projectPath || candidate.cwd || ''
+      projectPath = await resolveProjectPath(requested)
+    }
     if (scope === 'project' && !projectPath) return { status: 'no-project' }
 
     const evidence = {

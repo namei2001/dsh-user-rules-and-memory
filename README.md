@@ -1,6 +1,6 @@
 # DSH User Standards · 用户习惯与规则
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.4-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.5-green.svg)](CHANGELOG.md)
 
 > English &nbsp;·&nbsp; [中文](README.zh.md)
 
@@ -123,6 +123,14 @@ Nothing the judge proposes is written until you approve it. The **Pending** tab 
 - the **layer** (rule / memory) and **scope** (user / project) it will be saved as, plus a project picker when the scope is `project`;
 - a red/green **before → after** comparison when the proposal would update or supersede an existing entry.
 
+### Where a candidate says it came from
+
+The footer labels three different things instead of conflating them:
+
+- **来源会话 / From session** — the conversation's title, snapshotted when the candidate was created from the `sessionTitle` service. Older candidates have no snapshot and show a shortened session id marked 未命名会话 / Untitled session; a filesystem path is never used as a session.
+- **工作目录 / Working directory** — the turn's raw `cwd`, which is context, not identity.
+- **所属项目 / Project** — the *resolved* project root a `project`-scoped entry will be written to. It is produced by `resolveProjectPath()`, which walks up through `findProjectRoot()` looking for `.git`, so a candidate captured in `repo/packages/app` lands in `repo/AGENTS.md`. The picker offers resolved roots only.
+
 Rejecting a candidate is permanent for that turn; approving it is the only path that writes. Archived entries can be restored later, and deleting asks for confirmation first.
 
 The settings page lists every session's candidates and has a **search box** (title, text and tags) plus a **status filter** (active / inactive / all), so a long history stays navigable. It refreshes on its own every 15 seconds and whenever the window regains focus.
@@ -182,7 +190,9 @@ dsh-user-standards/
 │   ├── eval-set.mjs            # Offline case corpus (positive/negative/subagent)
 │   ├── eval.test.mjs           # Runs the corpus through the gate
 │   ├── capture.test.mjs        # Inbox-claim capture chain, turn lifecycle
-│   └── isolation.test.mjs      # Cross-session review-card isolation (HTTP bridge)
+│   ├── isolation.test.mjs      # Cross-session review-card isolation (HTTP bridge)
+│   ├── candidate-context.test.mjs # Session-title snapshot, project-root resolution
+│   └── card-display.test.mjs   # Review-card text, rendered through a React shim
 ├── .env.example                # Env var template (no real secrets)
 ├── .gitignore
 ├── CHANGELOG.md
@@ -218,6 +228,8 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE tests/manifest.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/capture.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/isolation.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/candidate-context.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/card-display.test.mjs
 
 # Health check (writes result to scripts/healthcheck.out.txt)
 & $env:DSH_NODE_EXECUTABLE scripts/healthcheck.mjs
@@ -227,4 +239,4 @@ After changes, reload the bundle: set `plugin_manager set_bundle` to `enabled:fa
 
 ## Changelog & License
 
-See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.4** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).
+See [CHANGELOG.md](CHANGELOG.md). Current version: **3.0.5** (purified capture + semantic judge + review gate). Licensed under [MIT](LICENSE).

@@ -138,6 +138,9 @@ window.__ModuleLoader__.load({
         pendingNew: '建议内容',
         pendingStatement: '可编辑的陈述',
         pendingFrom: '来源会话',
+        pendingFromUntitled: '未命名会话',
+        pendingLocation: '工作目录',
+        pendingProject: '所属项目',
         approve: '保存',
         reject: '忽略',
         approved: '已保存到用户习惯与规则。',
@@ -237,6 +240,9 @@ window.__ModuleLoader__.load({
         pendingNew: 'Proposed',
         pendingStatement: 'Editable statement',
         pendingFrom: 'From session',
+        pendingFromUntitled: 'Untitled session',
+        pendingLocation: 'Working directory',
+        pendingProject: 'Project',
         approve: 'Save',
         reject: 'Dismiss',
         approved: 'Saved to user standards.',
@@ -461,13 +467,13 @@ window.__ModuleLoader__.load({
       const [text, setText] = useState(candidate.statement)
       const [layer, setLayer] = useState(candidate.layer || 'memory')
       const [scope, setScope] = useState(candidate.scope || 'user')
-      const [projectPath, setProjectPath] = useState(candidate.projectPath || candidate.cwd || '')
+      const [projectPath, setProjectPath] = useState(candidate.resolvedProjectPath || candidate.projectPath || candidate.cwd || '')
       const [failure, setFailure] = useState(null)
       useEffect(() => {
         setText(candidate.statement)
         setLayer(candidate.layer || 'memory')
         setScope(candidate.scope || 'user')
-        setProjectPath(candidate.projectPath || candidate.cwd || '')
+        setProjectPath(candidate.resolvedProjectPath || candidate.projectPath || candidate.cwd || '')
         setFailure(null)
       }, [candidate.id])
 
@@ -476,10 +482,15 @@ window.__ModuleLoader__.load({
       // applyCandidate → updateRule/updateMemory on targetId), so switching the
       // layer would target an id that does not exist there and silently fail.
       const layerLocked = candidate.action === 'update'
+      // Only resolved project roots are pickable. `candidate.cwd` is the turn's
+      // working directory, which is often a subdirectory of the project — or,
+      // for a plain workspace, not a project at all — so offering it as a
+      // project root would write a rule that `renderManagedBlock` never matches.
+      const resolvedPath = candidate.resolvedProjectPath || candidate.projectPath || ''
       const projectOptions = useMemo(() => {
-        const set = new Set([...(projects || []), candidate.cwd, candidate.projectPath].filter(Boolean))
+        const set = new Set([...(projects || []), resolvedPath].filter(Boolean))
         return [...set]
-      }, [projects, candidate.cwd, candidate.projectPath])
+      }, [projects, resolvedPath])
       const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
 
       const canApprove = Boolean(text.trim()) && (scope !== 'project' || Boolean(projectPath))
@@ -493,6 +504,13 @@ window.__ModuleLoader__.load({
         if (res?.ok && isSaved(res.result)) return
         setFailure(res?.ok ? (res.result?.status === 'limit' ? t.limitReached : t.saveFailed) : t.saveFailed)
       }
+
+      // The footer promises "source session", so it must show a SESSION — never a
+      // filesystem path. Titles are snapshotted when the candidate is created;
+      // older candidates have none, so a shortened session id is the fallback.
+      const shortSession = candidate.sessionId ? String(candidate.sessionId).slice(0, 8) : ''
+      const sessionLabel = candidate.sessionTitle
+        || (shortSession ? `${t.pendingFromUntitled} (${shortSession})` : '')
 
       return h('div', { className: 'dsus-entry cand' },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
@@ -569,8 +587,22 @@ window.__ModuleLoader__.load({
           : null,
 
         h('div', { className: 'dsus-entry-foot' },
-          h('span', { style: { color: C.textFaint, overflowWrap: 'anywhere' } },
-            candidate.cwd ? `${t.pendingFrom}: ${candidate.cwd}` : ''),
+          h('span', { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 } },
+            sessionLabel
+              ? h('span', { style: { color: C.textLo, overflowWrap: 'anywhere' } },
+                  `${t.pendingFrom}: ${sessionLabel}`)
+              : null,
+            // Where the work happened is context, not identity: it is labelled
+            // as a working directory and sits with the project, not as "session".
+            candidate.cwd
+              ? h('span', { style: { color: C.textFaint, overflowWrap: 'anywhere' } },
+                  `${t.pendingLocation}: ${candidate.cwd}`)
+              : null,
+            scope === 'project' && projectPath
+              ? h('span', { style: { color: C.textFaint, overflowWrap: 'anywhere' } },
+                  `${t.pendingProject}: ${projectPath}`)
+              : null,
+          ),
           h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 10 } },
             h('button', {
               className: 'dsus-btn', disabled: busy || !canApprove,

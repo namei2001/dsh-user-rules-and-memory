@@ -44,6 +44,8 @@ export const LIMITS = {
   memoryCount: 1000,
   candidateCount: 120,
   judgeLog: 40,
+  /** Session titles are snapshot onto candidates purely for display. */
+  sessionTitle: 120,
   /** Skip entries kept separately so routine skips cannot crowd out judgements. */
   trace: 60,
   traceQuietMs: 60000,
@@ -221,7 +223,16 @@ export function makeCandidate(judged, context = {}) {
   return {
     id: newId('cand'),
     sessionId: context.sessionId || null,
+    // Display-only snapshot of the source conversation's title. Titles are
+    // folded from the session log and are NOT addressable by id later, so the
+    // value has to be captured while the agent still holds its session.
+    sessionTitle: normalizeText(context.sessionTitle, LIMITS.sessionTitle) || null,
+    // `cwd` is the turn's raw working directory; `projectPath` is the resolved
+    // project root (the `.git` ancestor). Keeping both lets the review card
+    // show where the work happened while defaulting the scope binding to the
+    // path `renderManagedBlock`/`visibleTo` will actually match.
     cwd: context.cwd || null,
+    projectPath: context.projectPath || null,
     action: CANDIDATE_ACTIONS.includes(judged.action) ? judged.action : 'create',
     targetId: judged.targetId || null,
     layer: normalizeLayer(judged.layer),
@@ -297,7 +308,14 @@ export function migrateCandidate(raw) {
   return {
     id: typeof c.id === 'string' && c.id ? c.id : newId('cand'),
     sessionId: c.sessionId ? String(c.sessionId) : null,
+    // Absent on pre-3.0.5 candidates; the Client falls back to a short id.
+    sessionTitle: normalizeText(c.sessionTitle, LIMITS.sessionTitle) || null,
     cwd: c.cwd ? String(c.cwd) : null,
+    // Older candidates only stored `cwd`. It is NOT a project root in general,
+    // so it is left unset here instead of being promoted silently; the Client
+    // and applyCandidate both fall back to it explicitly when nothing better
+    // is known, and the Host resolves it on approval.
+    projectPath: c.projectPath ? String(c.projectPath) : null,
     action: CANDIDATE_ACTIONS.includes(c.action) ? c.action : 'create',
     targetId: c.targetId ? String(c.targetId) : null,
     layer: normalizeLayer(c.layer),

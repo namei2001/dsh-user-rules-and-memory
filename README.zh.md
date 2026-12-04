@@ -1,6 +1,6 @@
 # DSH 用户习惯与规则 · User Standards
 
-[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.4-green.svg)](CHANGELOG.md)
+[![CI](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/namei2001/dsh-user-rules-and-memory/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Version](https://img.shields.io/badge/version-3.0.5-green.svg)](CHANGELOG.md)
 
 > [English](README.md) &nbsp;·&nbsp; 中文
 
@@ -123,6 +123,14 @@ plugin_manager install_bundle { target: "<本目录的绝对路径>" }
 - 将要保存的**层级**（规则 / 记忆）与**作用域**（用户 / 项目），作用域为 `project` 时可选择项目路径；
 - 若该提案会更新或取代已有条目，则提供红色**旧**、绿色**新**的前后对比。
 
+### 候选的「来源」到底指什么
+
+卡片底部把三件不同的事分开标注，不再混为一谈：
+
+- **来源会话**——该会话的标题，在生成候选时从 `sessionTitle` 服务快照保存。3.0.5 之前的旧候选没有快照，会显示截短的会话 ID 并标注「未命名会话」；文件系统路径永远不会被当成会话。
+- **工作目录**——该回合原始的 `cwd`，属于上下文，不是身份。
+- **所属项目**——`project` 作用域最终会写入的项目根路径；由 `resolveProjectPath()` 经 `findProjectRoot()` 向上查找 `.git` 得到，因此在 `repo/packages/app` 里产生的候选会落到 `repo/AGENTS.md`。选择器只提供解析后的项目根。
+
 拒绝只影响这一次提案且不可撤销；批准是唯一会真正写盘的路径。已归档的条目之后可以恢复，删除前会先确认。
 
 设置页展示所有会话的候选，并提供**搜索框**（标题、正文、标签）与**状态筛选**（生效中 / 已失效 / 全部），历史很长也能翻得动。页面每 15 秒自动刷新，窗口重新获得焦点时也会刷新。
@@ -182,7 +190,9 @@ dsh-user-standards/
 │   ├── eval-set.mjs            # 离线用例集（正例/负例/子代理）
 │   ├── eval.test.mjs           # 用门控跑完整个用例集
 │   ├── capture.test.mjs        # inbox 领取采集链路与回合生命周期
-│   └── isolation.test.mjs      # 跨会话审核卡隔离（走 HTTP 桥）
+│   ├── isolation.test.mjs      # 跨会话审核卡隔离（走 HTTP 桥）
+│   ├── candidate-context.test.mjs # 会话标题快照与项目根解析
+│   └── card-display.test.mjs   # 审核卡文案（用 React 垫片渲染真实 client.js）
 ├── .env.example                # 环境变量模板（无真实密钥）
 ├── .gitignore
 ├── CHANGELOG.md
@@ -218,6 +228,8 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE tests/manifest.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/capture.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/isolation.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/candidate-context.test.mjs
+& $env:DSH_NODE_EXECUTABLE tests/card-display.test.mjs
 
 # 健康检查（结果写入 scripts/healthcheck.out.txt）
 & $env:DSH_NODE_EXECUTABLE scripts/healthcheck.mjs
@@ -227,4 +239,4 @@ $env:ELECTRON_RUN_AS_NODE='1'
 
 ## 变更记录与许可证
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.4**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**3.0.5**（净化采集 + 语义评判 + 审核卡点）。许可证：[MIT](LICENSE)。

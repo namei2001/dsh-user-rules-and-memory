@@ -44,7 +44,7 @@ import { admitMessage, gateTurn, isOnlyRedacted, messageText, pickUserMessage, s
 import { rank } from './src/recall.js'
 import { judgeTurn, resolveJudgeTarget, scheduleJudge, summarizeTurn } from './src/judge.js'
 
-export const VERSION = '3.0.4'
+export const VERSION = '3.0.5'
 
 // REQUIRED: every service this plugin touches must be declared, or activation
 // fails with `cannot get property "<service>" without inject`.
@@ -420,7 +420,11 @@ export function apply(ctx) {
 
         const candidate = makeCandidate(judged.judged, {
           sessionId: agent?.session?.id || null,
+          sessionTitle: readSessionTitle(ctx, agent),
           cwd,
+          // The judge ran against `cwd`, but a project-scoped entry has to be
+          // filed under the resolved root so AGENTS.md projection matches.
+          projectPath: projectRoot,
           trigger: verdict.trigger,
         })
         await store.addCandidate(candidate)
@@ -799,6 +803,33 @@ function memoryIndexLimit(config) {
 }
 
 /**
+ * Snapshot the source conversation's title for a candidate.
+ *
+ * The title lives in a log-backed projection (`sessionTitle` folds the session's
+ * `session/title` events) and is only addressable through a live `Session`
+ * object — a bare `sessionId` cannot be resolved later, and `SessionHeader` has
+ * no title field. So the value has to be read HERE, while the agent still holds
+ * its session, and stored on the candidate for display.
+ *
+ * Optional service: `ctx.get` is used instead of `inject` so the plugin keeps
+ * working (showing a short session id) on a runtime without `sessionTitle`.
+ * Never throws — a missing title must not cost a judgement.
+ */
+function readSessionTitle(ctx, agent) {
+  try {
+    const session = agent?.session
+    if (!session) return null
+    const service = ctx?.get?.('sessionTitle')
+    if (!service || typeof service.get !== 'function') return null
+    const snapshot = service.get(session)
+    const title = snapshot && typeof snapshot.title === 'string' ? snapshot.title.trim() : ''
+    return title || null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Record that a lifecycle listener actually ran. Kept separate from the gate's
  * skip reasons because it answers a different question: "did the runtime
  * deliver the event to this plugin at all?" Without it, a silently unsubscribed
@@ -894,6 +925,11 @@ function decorateCandidate(candidate, state) {
     ...candidate,
     layer,
     scope: candidate.scope === 'project' ? 'project' : 'user',
+    // Pre-3.0.5 candidates carry no `projectPath`; resolving here keeps the
+    // card's default in sync with what `applyCandidate` will store. The walk is
+    // synchronous because this projection also runs inside a plain JSON route.
+    resolvedProjectPath: candidate.projectPath
+      || (candidate.cwd ? findProjectRootSync(candidate.cwd) : null),
     targetText: target?.text || null,
     targetTitle: target?.title || null,
     targetMissing: Boolean(candidate.targetId) && !target,

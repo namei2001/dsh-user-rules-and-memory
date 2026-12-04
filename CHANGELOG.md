@@ -6,6 +6,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project does not yet follow Semantic Versioning strictly; `3.0.0` marks the
 purified-capture + semantic-judge + review-gate architecture change.
 
+## [3.0.5] — 2026-12-04
+
+Fixes the review card's "source session", which displayed a filesystem path, and
+binds a project-scoped candidate to the *resolved* project root.
+
+### Fixed
+- **"来源会话" showed a working directory.** `CandidateCard` rendered
+  `${t.pendingFrom}: ${candidate.cwd}`, so the footer promised a conversation and
+  delivered `C:\...\default-workspace` or `D:\DSH-LG`. The candidate record never
+  stored a title at all, so nothing else could have been displayed. Candidates now
+  snapshot the title at creation time (`readSessionTitle()` reads the optional
+  `sessionTitle` service through `ctx.get('sessionTitle')` — an optional service,
+  not an injected dependency, so the plugin still activates without it), and the
+  card shows the title, falling back to a shortened session id labelled
+  "未命名会话" for older candidates. The working directory and the project path are
+  rendered on their own labelled lines instead of impersonating a session.
+- **A project candidate could be filed under a non-project directory.** The card
+  defaulted its project path to `candidate.projectPath || candidate.cwd` (the
+  first never existed), and `applyCandidate()` fell back to
+  `path.resolve(overrides.projectPath || candidate.cwd || '')`. A cwd that is not
+  a repository root — this workspace has no `.git` — produced an entry whose
+  `projectPath` never satisfies `samePath()` in `renderManagedBlock()` or
+  `visibleTo()`, so the rule was stored but never injected. New
+  `resolveProjectPath()` walks up through the existing `findProjectRoot()` for
+  both `saveRule()`/`saveMemory()` and `applyCandidate(`, and the candidate now
+  carries a resolved `projectPath` plus a `resolvedProjectPath` in the projection
+  so the picker offers the root, never a nested cwd.
+- **`publicState().projects` offered candidate cwds as project roots.** The picker
+  now unions `candidates.map(c => c.projectPath)`, so only real roots appear.
+
+### Added
+- `tests/candidate-context.test.mjs` (12 tests) covering the title snapshot, the
+  `LIMITS.sessionTitle` clamp, pre-3.0.5 migration, project-root resolution from a
+  nested cwd, and the approval write path.
+- `tests/card-display.test.mjs` (3 tests) renders the real `client.js` through a
+  small React shim and asserts on the text a user reads — that the source line is
+  a title, that an untitled candidate falls back to a short id, and that the
+  project line names the resolved root.
+- `tests/isolation.test.mjs` gained a projection test for `sessionTitle` and
+  `resolvedProjectPath`.
+
 ## [3.0.4] — 2026-12-04
 
 Fixes the cross-session review card: a candidate filed in one conversation's

@@ -12,11 +12,11 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { StandardsStore } from '../src/store.js'
+import { StandardsStore, samePath } from '../src/store.js'
 import { makeCandidate } from '../src/schema.js'
 
 /** Cordis-shaped context that also records the registered HTTP routes. */
@@ -63,7 +63,7 @@ async function getState(routes, query) {
   return res.json()
 }
 
-async function bootstrap(t) {
+async function bootstrap(t, extra) {
   const home = await mkdtemp(join(tmpdir(), 'us-iso-'))
   // `apply()` keeps a background boot()/persist() chain alive past the test's
   // last assertion, so a single rm() races that write and reports ENOTEMPTY.
@@ -85,6 +85,8 @@ async function bootstrap(t) {
   const theirs = makeCandidate(judged('另一个项目的约定', '另一个项目'), { sessionId: 'sess-other' })
   const orphan = makeCandidate(judged('没有会话的候选', '孤儿'), { sessionId: null })
   for (const c of [mine, theirs, orphan]) await seed.addCandidate(c)
+  // Fixtures a test wants persisted through the same store before apply() boots.
+  if (typeof extra === 'function') await extra((candidate) => seed.addCandidate(candidate))
 
   const previous = process.env.DSH_HOME
   const previousProfile = process.env.DSH_PROFILE_DIR
@@ -143,4 +145,45 @@ test('switching the requested session switches the card without ordering games',
   assert.deepEqual(first.pendingCandidates.map((c) => c.id), [ids.theirs])
   assert.deepEqual(second.pendingCandidates.map((c) => c.id), [ids.mine])
   assert.deepEqual(third.pendingCandidates.map((c) => c.id), [ids.theirs])
+})
+
+test('the projection hands the card a title and a resolved project root', async (t) => {
+  // The fixture write must settle BEFORE apply() boots its own store, so the
+  // nested project is created up front and the extra() callback is awaited.
+  const project = await mkdtemp(join(tmpdir(), 'us-iso-proj-'))
+  await mkdir(join(project, '.git'), { recursive: true })
+  const nested = join(project, 'src', 'client')
+  await mkdir(nested, { recursive: true })
+  t.after(async () => { await rm(project, { recursive: true, force: true }) })
+
+  const { routes } = await bootstrap(t, async (add) => {
+    // A legacy-shaped candidate: it has a raw `cwd` and no `projectPath`,
+    // exactly the records persisted before 3.0.5.
+    await add(makeCandidate(
+      {
+        worthy: true, action: 'create', layer: 'rule', scope: 'project',
+        title: '契约优先', statement: '契约优先小步闭环。',
+        confidence: 0.9, rationale: 'r',
+      },
+      { sessionId: 'sess-titled', sessionTitle: 'i2v 编排器分阶段落地计划', cwd: nested },
+    ))
+    // A candidate with no title at all: the Client must fall back to a short id.
+    await add(makeCandidate(
+      { worthy: true, action: 'create', layer: 'memory', scope: 'user', title: '无标题', statement: '无标题候选', confidence: 0.9, rationale: 'r' },
+      { sessionId: 'sess-untitled' },
+    ))
+  })
+
+  const titled = await getState(routes, '?sessionId=sess-titled')
+  assert.equal(titled.pendingCandidates.length, 1)
+  assert.equal(titled.pendingCandidates[0].sessionTitle, 'i2v 编排器分阶段落地计划')
+  // The resolved root is what the card defaults its project binding to, even
+  // though the stored record only knew the nested working directory.
+  assert.equal(titled.pendingCandidates[0].projectPath, null)
+  assert.equal(titled.pendingCandidates[0].cwd, nested)
+  assert.equal(samePath(titled.pendingCandidates[0].resolvedProjectPath, project), true)
+  assert.equal(samePath(titled.pendingCandidates[0].resolvedProjectPath, nested), false)
+
+  const untitled = await getState(routes, '?sessionId=sess-untitled')
+  assert.equal(untitled.pendingCandidates[0].sessionTitle, null, 'no title is invented')
 })

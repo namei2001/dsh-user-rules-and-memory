@@ -53,7 +53,18 @@ function mockCtx() {
 
 async function bootstrap(t, seed) {
   const home = await mkdtemp(join(tmpdir(), 'us-capture-'))
-  t.after(() => rm(home, { recursive: true, force: true }))
+  // The plugin keeps writing (boot reconciliation, persist) after a test ends,
+  // so a single rm can lose the race and fail the run with ENOTEMPTY.
+  t.after(async () => {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        await rm(home, { recursive: true, force: true })
+        return
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+      }
+    }
+  })
   if (seed) {
     const store = new StandardsStore(home)
     await store.ensure()
