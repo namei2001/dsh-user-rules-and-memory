@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project does not yet follow Semantic Versioning strictly; `3.0.0` marks the
 purified-capture + semantic-judge + review-gate architecture change.
 
+## How to read this file
+
+The 3.x line was built as a **closed loop per release**, not as one large drop.
+`3.0.0` shipped the architecture; `3.0.1`–`3.0.6` each closed exactly one defect
+that real use exposed. Every entry below therefore names three things rather than
+listing features: the **symptom** that was observed, the **root cause** found in
+the source, and the **narrowest fix** that removed it — plus the test that now
+fails if the defect returns. Where a fix was tempting but wrong (widening the
+Stage 0 gate to capture more turns, adding a second write path for convenience),
+the entry says what was deliberately *not* done.
+
 ## [3.0.6] — 2026-12-04
 
 Tightens the review card: the source line is readable, the title is resolved live

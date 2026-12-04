@@ -4,7 +4,7 @@
 
 > English &nbsp;·&nbsp; [中文](README.zh.md)
 
-A cross-project user-standards plugin for [the agent runtime](http://127.0.0.1:58749) (DSH 0.2.2-rc.3+).
+A cross-project user-standards plugin for DeepSeek Harness (DSH 0.2.2-rc.3+).
 
 **Rules are hard constraints, injected every session. Memories are soft notes — only an index is injected, and the full text is retrieved on demand. Both can be global (all projects) or project-scoped. A semantic judge decides what deserves to last, and nothing is written until you approve it.**
 
@@ -238,6 +238,22 @@ $env:ELECTRON_RUN_AS_NODE='1'
 ```
 
 After changes, reload the bundle: set `plugin_manager set_bundle` to `enabled:false`, then `enabled:true`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## How the 3.0 line was built
+
+3.0.0 was an architecture change, not a finished product: rules, memories and a review gate in one release left the *evidence chain* and the *review card* unproven. Every release after it closed one observed defect end to end — reproduce on the real machine, find the root cause in the source, fix the smallest surface, then lock it with a test that fails without the fix. The table records which question each release answered; the reasoning behind each one is in [CHANGELOG.md](CHANGELOG.md).
+
+| Release | Observed problem | Root cause found | What it converged to |
+|---|---|---|---|
+| 3.0.0 | Nothing existed below 3.0 | Regex guessing stood in for judgement | Purified capture + async semantic judge + candidate review; nothing is written unapproved |
+| 3.0.1 | "No candidate appeared" was undiagnosable; the chip froze on its first suggestion; a real `ENOENT` on `user-standards.json` | Seven silent early-exits; the card preferred its own stale snapshot over the shared poll; two processes sharing one fixed `.tmp` name | A `trace` bucket naming every skip and every liveness beat; poll order corrected; per-write temp names with retry |
+| 3.0.2 | A 1.7 KB rule was paid on every request | No way to shrink a long entry | Split into linked short pieces, original archived, `AGENTS.md` re-rendered |
+| 3.0.3 | `user-text-fallback` survived 3.0.2 | `agent/pre-step` carries the per-*step* inbox batch, not the turn's message — continuation steps arrive empty, so the judge silently judged whole-session history instead | Capture from `agent/inbox/claimed`, which also carries the turn number; buffer read *and* cleared synchronously |
+| 3.0.4 | A card from one project's conversation appeared in another project | Three independent leaks: a global `activeSessions`, a null-tolerant filter, one unkeyed poll cache | The card names its own `sessionId`; filters match strictly; one poll per session; settings keeps the all-session view |
+| 3.0.5 | "来源会话" printed a filesystem path; project scope could file under a non-root directory | Candidates never stored a title; the default path was a raw `cwd` that `samePath()` never matches | Title snapshotted at creation; one `resolveProjectPath()` used by save *and* approval; existing entries still unbound rather than silently mis-bound |
+| 3.0.6 | The fallback read `未命名会话 (session-)`; titles stayed empty; the card repeated its own facts | `slice(0, 8)` took the `session-` prefix; a title folded from the log can lag the turn; layer/scope and project path each rendered twice | Prefix stripped, real uuid group shown; live title lookup behind the snapshot; header pills and the duplicated path line removed |
+
+Two things did **not** change across all six releases, and both are load-bearing: the Stage 0 gate never loosened (no fix was allowed to buy a capture by accepting a subagent or system message), and the write path never multiplied — every approval still goes through the single `applyCandidate()`.
 
 ## Changelog & License
 
