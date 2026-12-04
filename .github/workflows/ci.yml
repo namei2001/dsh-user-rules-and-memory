@@ -19,8 +19,13 @@ jobs:
           node --check client.js
           for f in src/*.js; do node --check "$f"; done
       - name: Unit tests
-        # One process for all files. (In an agent sandbox that blocks piped
-        # child stdio, run each test file directly instead — see README.)
-        run: node --test tests/
+        # The test files must be enumerated explicitly. `node --test tests/`
+        # passes the directory as a single *file* to the runner, which then
+        # dies in the CJS loader with MODULE_NOT_FOUND before any test runs
+        # (`tests 1, pass 0, fail 1`) — that is what broke this job on 53f3197.
+        # The shell expands the glob, so the runner always receives real paths.
+        # (In an agent sandbox that blocks piped child stdio, `spawn EPERM`
+        # replaces the same failure shape; run each file directly there.)
+        run: node --test tests/*.test.mjs
       - name: Package metadata sanity
         run: node scripts/healthcheck.mjs --offline

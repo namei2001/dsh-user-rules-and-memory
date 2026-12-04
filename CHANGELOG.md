@@ -17,6 +17,24 @@ fails if the defect returns. Where a fix was tempting but wrong (widening the
 Stage 0 gate to capture more turns, adding a second write path for convenience),
 the entry says what was deliberately *not* done.
 
+## [Unreleased]
+
+### Fixed
+- **CI's `validate` job never ran a single test.** The step was
+  `node --test tests/`, and a bare directory is not a test *filter* — the runner
+  treats it as one file to load, so the CJS loader died with `MODULE_NOT_FOUND`
+  before any test body executed (`tests 1, pass 0, fail 1`, exit 1). The job now
+  receives the expanded file list (`node --test tests/*.test.mjs`). No product
+  code was involved: the same tree passes 154/154, which is why every local
+  single-file run was green while CI stayed red.
+- **`capture.test.mjs` could flake under load.** The stage writes its diagnostics
+  detached, and the tests waited a fixed 120 ms before reading them. Under CPU
+  contention that bet lost and the assertions saw an empty `trace` — a failure
+  that said nothing about the product (reproduced 1 run in 6 on a loaded
+  machine, green otherwise). The four reads now poll until the trace stops
+  growing, so the wait follows the machine instead of guessing at it; ten
+  concurrent runs of the suite are green.
+
 ## [3.0.6] — 2026-12-04
 
 Tightens the review card: the source line is readable, the title is resolved live

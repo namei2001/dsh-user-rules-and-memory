@@ -220,8 +220,12 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE --check index.js
 & $env:DSH_NODE_EXECUTABLE --check client.js
 
-# Unit tests — run each file DIRECTLY. `node --test tests/` spawns one child per
-# file and this sandbox blocks piped child stdio with `Error: spawn EPERM`.
+# Unit tests. In a normal terminal or in CI, hand the runner real file paths:
+#   node --test tests/*.test.mjs
+# Never `node --test tests/` — a bare directory is taken as ONE file and the
+# run dies in the CJS loader before any test executes.
+# In this agent sandbox the runner cannot spawn children (`Error: spawn EPERM`),
+# so run each file directly instead.
 & $env:DSH_NODE_EXECUTABLE tests/stage0-gate.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/store.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/recall.test.mjs

@@ -220,8 +220,11 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE --check index.js
 & $env:DSH_NODE_EXECUTABLE --check client.js
 
-# 单元测试——请逐个文件直接运行。`node --test tests/` 会为每个文件 spawn 子进程，
-# 本沙箱禁止管道式子进程 stdio，会报 `Error: spawn EPERM`。
+# 单元测试。在普通终端或 CI 里，要给 runner 真实文件路径：
+#   node --test tests/*.test.mjs
+# 不要用 `node --test tests/`——裸目录会被当成「一个文件」，测试一个都不会跑，
+# 先死在 CJS loader 里。
+# 本 Agent 沙箱禁止 runner spawn 子进程（`Error: spawn EPERM`），所以改为逐个文件直接运行。
 & $env:DSH_NODE_EXECUTABLE tests/stage0-gate.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/store.test.mjs
 & $env:DSH_NODE_EXECUTABLE tests/recall.test.mjs

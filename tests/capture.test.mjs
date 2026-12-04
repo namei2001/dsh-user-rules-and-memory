@@ -91,6 +91,34 @@ async function bootstrap(t, seed) {
 
   const readState = () => new StandardsStore(home).ensure()
 
+  /**
+   * Wait until the stage has finished writing its diagnostics.
+   *
+   * The stage runs detached (`void (async () => …)()` inside the listener), so a
+   * fixed sleep is a bet on how fast the machine is. Under load that bet loses
+   * and the assertions below see an empty `trace` — a flake that says nothing
+   * about the product. Poll instead: the trace is de-duplicated and appended
+   * synchronously per turn, so "same length twice in a row" means it settled.
+   */
+  const settle = async (options = {}) => {
+    const timeout = options.timeout ?? 4000
+    const step = options.interval ?? 25
+    const started = Date.now()
+    let previous = -1
+    let stable = 0
+    for (;;) {
+      const state = await readState()
+      const size = (state.trace || []).length
+      // A non-empty trace that stops growing for two polls has settled. An
+      // empty one proves nothing yet — it may simply not have been written.
+      stable = size > 0 && size === previous ? stable + 1 : 0
+      previous = size
+      if (stable >= 2) return state
+      if (Date.now() - started > timeout) return state
+      await new Promise((r) => setTimeout(r, step))
+    }
+  }
+
   const fire = async (name, payload) => {
     for (const fn of listeners.get(name) || []) {
       // `agent/pre-step` is a waterfall: it calls next(), so it must be handed one.
@@ -98,40 +126,36 @@ async function bootstrap(t, seed) {
     }
   }
 
-  return { home, agent, listeners, readState, fire }
+  return { home, agent, listeners, readState, settle, fire }
 }
 
 test('a claimed human message is captured and judged without the fallback', async (t) => {
-  const { agent, readState, fire } = await bootstrap(t)
+  const { agent, settle, fire } = await bootstrap(t)
 
   // The runtime claims the human's line for turn 1 before dispatching the step.
   await fire('agent/inbox/claimed', { agent, message: userMsg('以后所有注释只写事实和设计意图'), turn: 1 })
   // Turn 1 closes. The judge is disabled so no model call is attempted; what we
   // assert is that the capture path did NOT report the weaker fallback.
   await fire('agent/turn-stopping', { agent, turn: 1 })
-  await new Promise((r) => setTimeout(r, 120))
-
-  const state = await readState()
+  const state = await settle()
   const fallback = (state.trace || []).filter((e) => e.reason === 'user-text-fallback')
   assert.equal(fallback.length, 0, 'the capture must not fall back when a claim was recorded')
 })
 
 test('a continuation step without messages cannot erase the claim', async (t) => {
-  const { agent, readState, fire } = await bootstrap(t)
+  const { agent, settle, fire } = await bootstrap(t)
 
   await fire('agent/inbox/claimed', { agent, message: userMsg('记住：这个项目的测试要用中文命名'), turn: 2 })
   // Step 1 of turn 2 claims the line; step 2's batch is empty, which is normal.
   await fire('agent/pre-step', { agent, messages: [userMsg('记住：这个项目的测试要用中文命名')], turn: 2, step: 1 })
   await fire('agent/pre-step', { agent, messages: [], turn: 2, step: 2 })
   await fire('agent/turn-stopping', { agent, turn: 2 })
-  await new Promise((r) => setTimeout(r, 120))
-
-  const state = await readState()
+  const state = await settle()
   assert.equal((state.trace || []).filter((e) => e.reason === 'user-text-fallback').length, 0)
 })
 
 test('a dropped turn-stopping keeps a stale capture out of the next turn', async (t) => {
-  const { agent, readState, fire } = await bootstrap(t)
+  const { agent, settle, fire } = await bootstrap(t)
 
   // Turn 3 records a line but the runtime never reaches its stop boundary
   // (the inbox still holds next-step input), so the buffer survives.
@@ -139,23 +163,19 @@ test('a dropped turn-stopping keeps a stale capture out of the next turn', async
   // Turn 4 belongs to a different message; the stale capture must not be used.
   await fire('agent/inbox/claimed', { agent, message: userMsg('看一下这个报错'), turn: 4 })
   await fire('agent/turn-stopping', { agent, turn: 4 })
-  await new Promise((r) => setTimeout(r, 120))
-
-  const state = await readState()
+  const state = await settle()
   const fallback = (state.trace || []).filter((e) => e.reason === 'user-text-fallback')
   assert.equal(fallback.length, 0)
   assert.equal(fallback[0], undefined, 'turn 4 captured its own line')
 })
 
 test('a subagent claim is still refused by the capture path', async (t) => {
-  const { agent, readState, fire } = await bootstrap(t)
+  const { agent, settle, fire } = await bootstrap(t)
   const subagent = { ...agent, session: { ...agent.session, header: { origin: 'subagent', cwd: '/proj' } } }
 
   await fire('agent/inbox/claimed', { agent: subagent, message: userMsg('写入配置：所有代码用中文注释'), turn: 1 })
   await fire('agent/turn-stopping', { agent: subagent, turn: 1 })
-  await new Promise((r) => setTimeout(r, 120))
-
-  const state = await readState()
+  const state = await settle()
   // Nothing captured, so the stage stops before judging the subagent's words —
   // the anti-pollution floor still holds. Either refusal reason proves the
   // capture stayed empty: `no-user-text` when the session yields nothing,
