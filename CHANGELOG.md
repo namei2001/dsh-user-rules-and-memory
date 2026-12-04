@@ -34,6 +34,18 @@ the entry says what was deliberately *not* done.
   machine, green otherwise). The four reads now poll until the trace stops
   growing, so the wait follows the machine instead of guessing at it; ten
   concurrent runs of the suite are green.
+- **`card-display.test.mjs` read the host's language instead of pinning one.**
+  The assertions quote Chinese copy, but `detectLang` (client.js:285) asks the
+  locale service first and falls back to `navigator.language`. The test supplied
+  neither, so on a Chinese workstation it found `zh-CN` and on the stock Linux
+  runner it found `en-US` — the English dictionary rendered, and four assertions
+  failed while reporting a bug that did not exist. The shim now answers
+  `get('locale')` with `{ active: 'zh' }`. Note where it had to go: the plugin
+  wraps every slot component as `(props) => h(Component, { ...props, ctx })`
+  (client.js:1183), so a locale passed through the component props is discarded
+  and the pin only takes effect on the `ctx` given to `apply`. Verified by
+  forcing `navigator.language = 'en-US'` (4 failures before, 5/5 after) rather
+  than by trusting one green local run.
 
 ## [3.0.6] — 2026-12-04
 

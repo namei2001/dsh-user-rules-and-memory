@@ -167,7 +167,19 @@ async function loadClient() {
               return () => {}
             },
           },
-          get() { return undefined },
+          /**
+           * The client wraps every slot component as
+           * `(props) => h(Component, { ...props, ctx })` (client.js:1183), so the
+           * ctx handed to `apply` wins over any ctx passed to the component. The
+           * locale has to be pinned HERE: `detectLang` (client.js:285) reads the
+           * locale service first and only falls back to `navigator.language`,
+           * which is `zh-CN` on a Chinese workstation but `en-US` on a stock
+           * Linux runner — same code, different dictionary, four assertions that
+           * have nothing to do with the card.
+           */
+          get(name) {
+            return name === 'locale' ? { getLocale: () => ({ active: 'zh' }) } : undefined
+          },
         })
       },
     },
