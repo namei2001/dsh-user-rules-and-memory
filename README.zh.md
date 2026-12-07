@@ -220,21 +220,20 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE --check index.js
 & $env:DSH_NODE_EXECUTABLE --check client.js
 
-# 单元测试。在普通终端或 CI 里，要给 runner 真实文件路径：
-#   node --test tests/*.test.mjs
-# 不要用 `node --test tests/`——裸目录会被当成「一个文件」，测试一个都不会跑，
-# 先死在 CJS loader 里。
-# 本 Agent 沙箱禁止 runner spawn 子进程（`Error: spawn EPERM`），所以改为逐个文件直接运行。
-& $env:DSH_NODE_EXECUTABLE tests/stage0-gate.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/store.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/recall.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/judge.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/eval.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/manifest.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/capture.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/isolation.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/candidate-context.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/card-display.test.mjs
+# 单元测试。统一走仓库自带的 runner——它自己发现 tests/**/*.test.mjs，
+# 在同一个进程里跑完，并且在「一个测试都没找到」时以非零码退出。
+& $env:DSH_NODE_EXECUTABLE scripts/run-tests.mjs
+# npm test 与 CI 跑的就是这一条。
+#
+# 为什么不用 `node --test`：每一种偷懒写法都失败过，而且失败的样子像是产品坏了，
+# 其实是命令行写错了。
+#   node --test tests/        裸目录会被当成「一个文件」去加载，测试一个都不跑，
+#                             先死在 CJS loader 里（`tests 1, pass 0, fail 1`）
+#   node --test tests/*.mjs   只有在 *shell* 展开通配符时才对；bash 会，cmd.exe 不会
+#   node --test               由 Node 自己发现文件，但「零个测试」也退出 0，
+#                             和「全部通过」看起来一模一样
+#
+# 在禁止管道子进程的 Agent 沙箱里，这个 runner 本身不 spawn 任何进程，所以三种环境都适用。
 
 # 健康检查（结果写入 scripts/healthcheck.out.txt）
 & $env:DSH_NODE_EXECUTABLE scripts/healthcheck.mjs

@@ -23,17 +23,35 @@ the entry says what was deliberately *not* done.
 - **CI's `validate` job never ran a single test.** The step was
   `node --test tests/`, and a bare directory is not a test *filter* — the runner
   treats it as one file to load, so the CJS loader died with `MODULE_NOT_FOUND`
-  before any test body executed (`tests 1, pass 0, fail 1`, exit 1). The job now
-  receives the expanded file list (`node --test tests/*.test.mjs`). No product
+  before any test body executed (`tests 1, pass 0, fail 1`, exit 1). No product
   code was involved: the same tree passes 154/154, which is why every local
   single-file run was green while CI stayed red.
-- **`capture.test.mjs` could flake under load.** The stage writes its diagnostics
-  detached, and the tests waited a fixed 120 ms before reading them. Under CPU
-  contention that bet lost and the assertions saw an empty `trace` — a failure
-  that said nothing about the product (reproduced 1 run in 6 on a loaded
-  machine, green otherwise). The four reads now poll until the trace stops
-  growing, so the wait follows the machine instead of guessing at it; ten
-  concurrent runs of the suite are green.
+- **Then the replacement command only worked in some shells.** `node --test
+  tests/*.test.mjs` depends on the *caller's* shell to expand the glob: bash does,
+  `cmd.exe` does not (it reports `Could not find 'tests/card-display.test.mjs'`).
+  Fixing CI by relying on a shell is borrowing against the next image change.
+  Tests now run through `scripts/run-tests.mjs`, which discovers
+  `tests/**/*.test.mjs` with `fs`, executes them in one process via the
+  `node:test` runtime API, and **exits 1 when it finds zero tests** — that last
+  point matters because plain `node --test` with no arguments discovers files
+  itself but also exits 0 on an empty run, where "nothing ran" and "everything
+  passed" are the same colour. `package.json`'s `test` script and the CI step both
+  call it. `isolation: 'none'` keeps it in one process: the child-per-file
+  launcher cannot start in restricted sandboxes, and the tests already isolate
+  themselves with per-test `mkdtemp` homes.
+- **`capture.test.mjs` flaked because it waited for the wrong thing.** The test
+  polled until the `trace` array "stopped growing", on the assumption that a
+  stable length meant the stage had finished. It had not: the stage writes a
+  liveness beat (`turn-stopping-hit`) and only later, after several `await`s,
+  writes the actual verdict, so the length plateaus at exactly 1 *between* those
+  two writes and the poll returned one row too early — `AssertionError: the
+  capture correctly stayed empty (trace: turn-stopping-hit)`, roughly one run in
+  twenty. The first fix attempt (replacing a fixed 120 ms sleep with that
+  growth check) had made the failure *rarer and more confusing* rather than
+  removing it. The test now waits for a specific fact — a `skipped` row, a
+  candidate, or a `judgeLog` entry, which are the stage's three terminal
+  outcomes — instead of inferring completion from a side effect. Verified with
+  60 consecutive runs of the file and 12 consecutive full-suite runs.
 - **`card-display.test.mjs` read the host's language instead of pinning one.**
   The assertions quote Chinese copy, but `detectLang` (client.js:285) asks the
   locale service first and falls back to `navigator.language`. The test supplied

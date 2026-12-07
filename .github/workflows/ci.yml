@@ -17,15 +17,21 @@ jobs:
         run: |
           node --check index.js
           node --check client.js
-          for f in src/*.js; do node --check "$f"; done
+          for f in src/*.js scripts/*.mjs; do node --check "$f"; done
+          for f in tests/*.mjs; do node --check "$f"; done
       - name: Unit tests
-        # The test files must be enumerated explicitly. `node --test tests/`
-        # passes the directory as a single *file* to the runner, which then
-        # dies in the CJS loader with MODULE_NOT_FOUND before any test runs
-        # (`tests 1, pass 0, fail 1`) — that is what broke this job on 53f3197.
-        # The shell expands the glob, so the runner always receives real paths.
-        # (In an agent sandbox that blocks piped child stdio, `spawn EPERM`
-        # replaces the same failure shape; run each file directly there.)
-        run: node --test tests/*.test.mjs
+        # `scripts/run-tests.mjs` discovers `tests/**/*.test.mjs` with `fs`, runs
+        # them in one process through the `node:test` runtime API, and fails when
+        # zero tests are found. Every earlier form broke in a way that looked like
+        # a product failure rather than a command-line failure:
+        #   `node --test tests/`        -> the directory is treated as one file to
+        #                                  load: MODULE_NOT_FOUND, `tests 1 pass 0`
+        #   `node --test tests/*.mjs`   -> works only if the *shell* expands the
+        #                                  glob (bash does, cmd.exe does not)
+        #   `node --test`               -> discovers files itself, but a run of
+        #                                  zero tests is indistinguishable from a
+        #                                  green one
+        run: node scripts/run-tests.mjs
       - name: Package metadata sanity
+        # `--offline` skips the live bridge probe: no Harness runs on the runner.
         run: node scripts/healthcheck.mjs --offline

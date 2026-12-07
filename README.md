@@ -220,22 +220,23 @@ $env:ELECTRON_RUN_AS_NODE='1'
 & $env:DSH_NODE_EXECUTABLE --check index.js
 & $env:DSH_NODE_EXECUTABLE --check client.js
 
-# Unit tests. In a normal terminal or in CI, hand the runner real file paths:
-#   node --test tests/*.test.mjs
-# Never `node --test tests/` — a bare directory is taken as ONE file and the
-# run dies in the CJS loader before any test executes.
-# In this agent sandbox the runner cannot spawn children (`Error: spawn EPERM`),
-# so run each file directly instead.
-& $env:DSH_NODE_EXECUTABLE tests/stage0-gate.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/store.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/recall.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/judge.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/eval.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/manifest.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/capture.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/isolation.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/candidate-context.test.mjs
-& $env:DSH_NODE_EXECUTABLE tests/card-display.test.mjs
+# Unit tests. Always use the bundled runner — it discovers tests/**/*.test.mjs
+# itself, runs them in ONE process, and fails when zero tests are found.
+& $env:DSH_NODE_EXECUTABLE scripts/run-tests.mjs
+# npm test and CI run exactly this.
+#
+# Why not `node --test`: every shortcut broke in a way that looked like a
+# product failure rather than a command-line failure.
+#   node --test tests/         a directory is taken as ONE file to load: the run
+#                              dies in the CJS loader before any test executes
+#                              (`tests 1, pass 0, fail 1`)
+#   node --test tests/*.mjs    works only if the *shell* expands the glob;
+#                              bash does, cmd.exe does not
+#   node --test                discovers files itself, but a run of zero tests
+#                              exits 0 and is indistinguishable from a pass
+#
+# In an agent sandbox that blocks piped child stdio, the runner's own process is
+# enough (it spawns nothing), so this is the only form that works everywhere.
 
 # Health check (writes result to scripts/healthcheck.out.txt)
 & $env:DSH_NODE_EXECUTABLE scripts/healthcheck.mjs
